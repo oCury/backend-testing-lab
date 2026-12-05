@@ -1,0 +1,154 @@
+# Behavioral Contract
+
+> The single source of truth that **both** the Node.js and the Go implementation must satisfy.
+> If a behavior is not written here, it is not part of the contract and must not be asserted by
+> the shared conformance tests. If the two implementations disagree on something written here,
+> that is a bug in one of them, not a matter of taste.
+
+Status legend: **[P]** = proposed by Claude and adopted as the default on 2026-12-05 for the autonomous build (decisions D1–D3 in [roadmap.md](roadmap.md)); revisit if the author disagrees.
+
+## 1. Tenant context
+
+- Every request is executed on behalf of exactly one tenant.
+- The tenant is resolved by a **trusted authentication adapter**, never from a free-form client header.
+- In test mode (`APP_ENV=test`) the adapter maps opaque bearer tokens to tenant IDs from a static,
+  injected table: `Authorization: Bearer <test-token>`.
+- No token, unknown token, or malformed header → `401 UNAUTHENTICATED`.
+- The test adapter and the fixed clock are only available when `APP_ENV=test`; with any other value
+  the server refuses to start if they are configured.
+
+## 2. Data representation
+
+| Field | Type | Rules |
+|---|---|---|
+| `id` | UUID string | Server-generated (v4). Lowercase canonical form in responses. |
+| `doctor_id` | UUID string | Required on create. Membership in the tenant is **not** validated in the MVP. |
+| `patient_id` | UUID string | Required on create. Membership in the tenant is **not** validated in the MVP. |
+| `scheduled_at` | RFC 3339 string | Input: must include an explicit offset (`Z` or `±hh:mm`); normalized to UTC. Output: always `YYYY-MM-DDTHH:mm:ss.sssZ`. |
+| `status` | enum | `scheduled` \| `cancelled` \| `completed` |
+
+`tenant_id` is **never** returned in responses and **never** accepted in request bodies. It comes
+only from the tenant context.
+
+JSON field names are `snake_case`. Unknown fields in request bodies are rejected.
+
+### Timestamp rules
+
+1. Must be **strictly later** than the injected clock's `now` (BR2). Equal to `now` is rejected.
+2. **[P]** Must be aligned to the slot grid: minutes ∈ {00, 15, 30, 45}, seconds = 0, milliseconds = 0.
+3. Input with more than 3 fractional-second digits is rejected (the contract precision is ms).
+
+## 3. Response envelope
+
+Success:
+
+```json
+{ "success": true, "data": { ... }, "error": null }
+```
+
+Failure:
+
+```json
+{ "success": false, "data": null, "error": { "code": "SLOT_UNAVAILABLE", "message": "Human-readable text" } }
+```
+
+- `error.code` is stable and machine-readable; clients branch on it.
+- `error.message` is for humans; tests must not assert its exact wording.
+- Error bodies never contain SQL, stack traces, constraint names, or other tenants' data.
+
+## 4. Endpoints
+
+### 4.1 `POST /appointments` → `201 Created`
+
+Request:
+
+```json
+{
+  "doctor_id": "11111111-1111-4111-8111-111111111111",
+  "patient_id": "22222222-2222-4222-8222-222222222222",
+  "scheduled_at": "2030-01-15T14:00:00Z"
+}
+```
+
+Response `data`:
+
+```json
+{
+  "id": "<server-generated uuid>",
+  "doctor_id": "11111111-1111-4111-8111-111111111111",
+  "patient_id": "22222222-2222-4222-8222-222222222222",
+  "scheduled_at": "2030-01-15T14:00:00.000Z",
+  "status": "scheduled"
+}
+```
+
+Side effect: exactly one confirmation request **after** the row is committed. A notification
+failure does **not** change the response (still `201`); it is logged (BR9).
+
+### 4.2 `GET /appointments/:id` → `200 OK`
+
+Returns the appointment in the caller's tenant, any status. Another tenant's appointment →
+`404 APPOINTMENT_NOT_FOUND`, byte-for-byte the same body as a nonexistent ID.
+
+### 4.3 `GET /doctors/:id/appointments` → `200 OK`
+
+Returns the caller tenant's **`scheduled`** appointments for that doctor, ordered by
+`scheduled_at` ascending. `data` is an array (possibly empty). A doctor ID with no appointments is
+not an error. Unbounded in the MVP (documented limitation).
+
+### 4.4 `POST /appointments/:id/cancel` → `200 OK`
+
+| Current status | Result | Notification |
+|---|---|---|
+| `scheduled` | `200`, `data.status = "cancelled"` | one cancellation notice **[P]** |
+| `cancelled` | `200`, `data.status = "cancelled"` (idempotent) | none |
+| `completed` | `409 INVALID_STATE_TRANSITION` | none |
+| missing / other tenant | `404 APPOINTMENT_NOT_FOUND` | none |
+
+Request body: none (an empty body or `{}` is accepted).
+
+## 5. Error catalogue
+
+| HTTP | `error.code` | When |
+|---|---|---|
+| 400 | `MALFORMED_REQUEST` | Body is not valid JSON, or `Content-Type` is not `application/json` on a POST that needs a body. |
+| 400 | `VALIDATION_FAILED` | Missing/extra fields, wrong types, malformed UUID (body or path), timestamp without offset or with >3 fractional digits. |
+| 400 | `SCHEDULED_AT_NOT_IN_FUTURE` | `scheduled_at <= now` (BR2). |
+| 400 | `SCHEDULED_AT_NOT_ALIGNED` **[P]** | Not on the slot grid. |
+| 401 | `UNAUTHENTICATED` | Tenant context cannot be resolved. |
+| 404 | `APPOINTMENT_NOT_FOUND` | Missing ID, or ID owned by another tenant (indistinguishable by design). |
+| 409 | `SLOT_UNAVAILABLE` | Active appointment already exists for (tenant, doctor, `scheduled_at`). Only mapped from the `unique_active_appointment` constraint. |
+| 409 | `INVALID_STATE_TRANSITION` | Cancelling a `completed` appointment. |
+| 500 | `INTERNAL_ERROR` | Anything unexpected (database down, unknown constraint violation, bug). Details go to logs only. |
+
+Validation order (so both implementations report the same code for inputs that are wrong in
+several ways): authentication → JSON parsing → schema validation → domain rules (future, then
+alignment) → persistence.
+
+## 6. Business rules as testable statements
+
+| Rule | Given / When / Then | Primary test level |
+|---|---|---|
+| BR1 | Given valid input, when created, then status is `scheduled`. | Unit |
+| BR2 | Given `now = T`, when `scheduled_at = T`, then `SCHEDULED_AT_NOT_IN_FUTURE`; when `scheduled_at` = first valid instant after `T`, then created. | Unit |
+| BR3 | Given an active appointment for (tenant A, doctor D, slot S), when tenant A books D at S again, then `SLOT_UNAVAILABLE`. | Integration (real constraint) |
+| BR4 | Given an active appointment for (A, D, S), when tenant B books D at S, then created. | Integration |
+| BR5 | Cancel `scheduled` → `cancelled`; cancel again → success, no new notification; cancel `completed` → `INVALID_STATE_TRANSITION`. | Unit + integration |
+| BR6 | Given (A, D, S) cancelled, when A books D at S again, then created with a **new** ID; the cancelled row remains. | Integration |
+| BR7 | Tenant B get/cancel of tenant A's appointment → same response as a random UUID. Tenant A's row is unchanged afterwards. | Integration + E2E |
+| BR8 | Given the repository rejects the insert, then no confirmation is requested. | Unit (mock) |
+| BR9 | Given the insert commits and the notifier throws, then the result is success (`201`) and the failure is logged. | Unit (mock) |
+
+## 7. Concurrency guarantees
+
+- N concurrent creates for the same (tenant, doctor, slot): exactly one `201`, the rest `409
+  SLOT_UNAVAILABLE`, and exactly one `scheduled` row persists. Either request may win.
+- N concurrent cancels of the same `scheduled` appointment: all return `200`, exactly one
+  cancellation notice is requested.
+
+## 8. Explicitly outside the contract
+
+- Unknown routes and unsupported HTTP methods (frameworks differ: 404 vs 405).
+- Exact `error.message` wording, response header ordering, `Content-Length`.
+- Latency and throughput (measured in M8, not asserted).
+- Order of appointments with equal `scheduled_at` (impossible among active ones for one doctor).

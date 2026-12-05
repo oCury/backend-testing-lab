@@ -1,0 +1,205 @@
+# Testing Strategy
+
+> Principle: **test each behavior at the cheapest level that can actually observe it.**
+> A rule that lives in the domain is unit-tested. A rule that lives in a PostgreSQL constraint can
+> only be integration-tested, because a fake cannot prove what PostgreSQL does.
+
+## 1. The levels
+
+| Level | What is real | What is substituted | Speed | Owns |
+|---|---|---|---|---|
+| **Unit** | Domain + application service | Repository (in-memory fake), notifier (mock), clock (fixed) | ms, no Docker | BR1, BR2, BR5 (transitions), BR8, BR9, slot grid, ordering of side effects |
+| **Repository contract** | The repository *interface's* promises | Runs twice: once on the fake, once on PostgreSQL | ms + seconds | That the fake behaves like the real adapter |
+| **Integration** | PostgreSQL 16 in a container, real migrations, real driver | Nothing in the persistence path | seconds | BR3, BR4, BR6, BR7 (storage), FR07 ordering, 23505 mapping, concurrency |
+| **HTTP component** | Routing, validation, auth adapter, error mapping, service | Repository fake, notifier mock, fixed clock | ms | Status codes, error codes, envelope, validation order |
+| **E2E** | Real server process/listener, real repository, real PostgreSQL container | Email (recording/logging adapter), clock (fixed via test mode), auth (test token adapter) | seconds | FR09 workflows, BR7 at the public boundary, concurrent HTTP booking |
+| **Conformance** (M6) | Black-box HTTP against *either* server | Same substitutions as E2E | seconds | Node and Go satisfy the same contract |
+| **Performance** (M8) | Full stack | Synthetic data | minutes | FR10: measured, not asserted |
+
+## 2. Test doubles: use the right word for the right thing
+
+Interviewers do ask this. The spec uses all four deliberately.
+
+| Double | Definition | Used here for | Why that one |
+|---|---|---|---|
+| **Fake** | A working, simplified implementation | `InMemoryAppointmentRepository` | The service needs a repository that *behaves* (stores, finds, rejects duplicates). Asserting on state is more robust than asserting on calls. |
+| **Stub** | Returns canned answers, no logic | A repository that always throws, a fixed clock | To force a specific branch (e.g., "repository fails"). |
+| **Mock** | Records interactions so the test can assert on them | `RecordingNotifier` | "Requested exactly once, after persistence" is an *interaction*; the only way to observe it is to record it. |
+| **Spy** | A real object whose calls are also recorded | Rarely needed | — |
+
+Rule of thumb: **assert on state when you can, on interactions only when the interaction *is* the
+behavior.** Notifications are the textbook case of the second.
+
+## 3. Unit tests (checklist from spec §8.1, mapped)
+
+| Spec item | Test idea |
+|---|---|
+| Create a valid future appointment | fixed clock `2030-01-15T13:00Z`, schedule `14:00Z` → fake contains it, status `scheduled` |
+| Reject past and exact-now | clock = `14:00:00.000Z`, schedule `14:00Z` → `ScheduledAtNotInFuture`; schedule `13:45Z` → same |
+| First valid future time at supported precision | with the slot grid: clock `13:59:59.999Z` → `14:00Z` accepted. Without the grid: clock `T`, schedule `T + 1 ms` accepted |
+| Created with scheduled status | covered above; separate test only if it adds clarity |
+| Reject invalid transitions | entity: `completed.cancel()` → `InvalidStateTransition` |
+| Cancel + repeated cancel | entity and service level; repeated cancel returns success, notifier call count unchanged |
+| Notification once after persistence | recording notifier: one call, and the fake already contains the row at call time (assert inside the mock) |
+| No notification after repository failure | stub repo throws `SlotUnavailable` → notifier calls = 0, error propagated |
+| Notification failure outcome | notifier throws → service returns the appointment, fake contains it, logger received one error entry |
+
+**Ordering assertion trick:** to prove "after persistence", the recording notifier receives a
+reference to the fake and asserts `fake.has(id)` *at the moment it is called*. Checking call order
+after the fact would also pass for "notify, then save".
+
+## 4. Repository contract tests: keeping the fake honest
+
+The risk with fakes is that unit tests pass against a repository that does not exist. Mitigation:
+write **one** suite of repository tests as a function of a factory, and run it against both
+implementations.
+
+```ts
+// tests/contract/appointment-repository.contract.ts
+export function appointmentRepositoryContract(makeRepo: () => Promise<Repo>) {
+  it('rejects a second active appointment for the same tenant, doctor and slot', ...)
+  it('allows the same slot for a different tenant', ...)
+  it('returns null for another tenant’s appointment', ...)
+  it('releases the slot after cancellation', ...)
+  ...
+}
+// unit/in-memory-repository.test.ts      -> appointmentRepositoryContract(() => new InMemory())
+// integration/postgres-repository.test.ts -> appointmentRepositoryContract(() => pgRepo())
+```
+
+If the fake passes and PostgreSQL fails (or vice versa), the fake is lying and must be fixed.
+Go does the same with a `func RunRepositoryContract(t *testing.T, newRepo func(t *testing.T) Repository)`.
+
+Behaviors that are PostgreSQL-only (lock waits, SQLSTATE, `TIMESTAMPTZ` round-trip, constraint
+names) stay in the integration suite only.
+
+## 5. Integration tests with real PostgreSQL
+
+### Container lifecycle
+
+1. Start `postgres:16-alpine` once per test file (Node: `beforeAll`; Go: `TestMain` per package).
+2. Testcontainers waits for readiness via a log/wait strategy, **not** a fixed `sleep`.
+3. Read the **dynamic** connection URI from the container (random host port; never 5432).
+4. Apply the real migrations from `db/migrations` (same files as development).
+5. Between tests: `TRUNCATE appointments` (serial tests). Parallel tests would need a schema or
+   database per test instead.
+6. Teardown order: **close the pool first, then stop the container**, also on failure paths
+   (Node: `afterAll` with `try/finally`; Go: `t.Cleanup` registered in the right order — cleanups
+   run LIFO, so register `container.Terminate` before `pool.Close`).
+7. Go: cleanup uses a **fresh** `context.Background()` with timeout, because the test's context
+   may already be cancelled when cleanup runs.
+
+### Checklist (spec §8.2, mapped)
+
+| Item | Assertion |
+|---|---|
+| Create and retrieve | round-trip equality, including `scheduled_at` to the millisecond |
+| Unknown ID | `null` / `nil, nil` (not an error) |
+| Duplicate active slot | adapter throws `SlotUnavailableError`; underlying error is `23505` on `unique_active_appointment` |
+| Only that constraint maps to conflict | insert a duplicate **primary key** with a different slot → not `SlotUnavailableError` |
+| Same slot, other tenant / other doctor | both succeed |
+| Cross-tenant read, list, cancel | tenant B gets `null` / empty list / `not_found`; tenant A's row is byte-identical afterwards |
+| Cancel releases slot | cancel, rebook same slot → new ID; both rows exist; one `scheduled` |
+| Ordering and filtering | insert out of order across two doctors and two tenants; list returns only the right ones, ascending |
+| Rollback | see §6.2: transaction A rolls back → transaction B's insert succeeds |
+| Concurrency | see §6 |
+| Pools closed before containers | enforced by teardown order; a leaked pool shows up as a hanging test run |
+
+## 6. The concurrency tests
+
+### 6.1 The naive test (spec example) and its weakness
+
+Firing two `create` calls with `Promise.allSettled` or two goroutines **launches** concurrent work,
+but does not guarantee the two transactions overlap inside PostgreSQL. On a fast machine the first
+insert may commit before the second starts, and the test still passes, proving only the
+non-concurrent duplicate rule. It is worth keeping (it is cheap and exercises the pool), but it is
+not evidence of concurrency safety by itself.
+
+### 6.2 The rigorous test: barrier-coordinated transactions
+
+Force the dangerous interleaving deterministically:
+
+```text
+conn A: BEGIN; INSERT slot S (id a)          -- holds an uncommitted index entry
+conn B: BEGIN; INSERT slot S (id b)          -- must BLOCK, waiting on A's transaction
+test:   poll pg_stat_activity until B's backend shows wait_event_type = 'Lock'
+        (bounded: e.g. 5 s, fail otherwise)
+conn A: COMMIT
+conn B: receives 23505 on unique_active_appointment -> SlotUnavailableError
+final:  exactly one 'scheduled' row for (tenant, doctor, S), and it is id a
+```
+
+Second variant: **A rolls back** instead of committing → B's insert proceeds and B wins. This is
+the "rollback where applicable" item and it proves the index entry of an aborted transaction does
+not block the slot.
+
+Why B blocks: when a unique index already contains a conflicting entry from a transaction that is
+still in progress, PostgreSQL cannot yet know whether it will commit, so the second inserter waits
+for that transaction to finish, then either raises the violation (A committed) or proceeds (A
+rolled back). This is the database doing exactly the serialization our application code could not.
+
+Bounded waits: set `lock_timeout` / `statement_timeout` on the test connections and wrap the
+polling in a deadline, so a regression fails fast instead of hanging CI.
+
+To run this through the **real repository code** (not hand-written SQL), the PostgreSQL adapter
+accepts a queryable (`Pool` or a checked-out `PoolClient` / `pgx.Tx`). The test checks out two
+clients, opens the transactions itself, and builds one repository per client.
+
+### 6.3 At the HTTP boundary (E2E)
+
+N concurrent `POST /appointments` for the same slot → exactly one `201`, N−1 `409
+SLOT_UNAVAILABLE`, one row. This is the user-visible guarantee; §6.2 is the mechanism proof.
+
+## 7. E2E: what the boundary covers, honestly
+
+Real: HTTP listener on an ephemeral port, routing, validation, auth adapter, service, PostgreSQL
+adapter, migrations, PostgreSQL 16.
+
+Still substituted (and therefore **not** covered by E2E):
+- **Email delivery** → logging/recording adapter. No SMTP, no provider API, no delivery guarantees.
+- **Identity** → static test-token adapter. Real token verification is out of scope.
+- **Time** → fixed clock in test mode.
+
+Anyone reading "E2E passed" must read this list next to it.
+
+## 8. What coverage and the race detector do NOT prove
+
+- **Coverage** measures which lines executed, not whether anything was asserted. A test that calls
+  `create()` and asserts nothing yields 100% coverage of the create path. Recorded as a diagnostic.
+- **`go test -race`** detects unsynchronized access to the *same Go memory* from goroutines in *one
+  process*. Double booking is a race between *database transactions*, possibly from different
+  processes on different machines. The race detector cannot see it. Only the database constraint
+  and the coordinated-transaction test speak to it.
+
+## 9. Mutation checks (manual, recorded in the TDD log)
+
+Deliberately break the code, confirm a test fails, restore:
+
+| Mutation | Test that must fail |
+|---|---|
+| Remove `tenant_id = $n` from `findById` | cross-tenant read test (integration + E2E) |
+| Remove `tenant_id` from the cancel update | cross-tenant cancel test |
+| Change `>` to `>=` in the future check | exact-now unit test |
+| Drop the partial unique index from the migration | duplicate + concurrency tests |
+| Remove `WHERE status = 'scheduled'` from the index | "cancel releases slot" test |
+| Map every `23505` to `SlotUnavailable` | "only that constraint maps" test |
+| Notify before `repository.create` | "no notification after failure" + ordering test |
+
+## 10. Commands (defined at M0/M3/M6)
+
+```bash
+# Node
+npm ci
+npm run test:unit          # no Docker
+npm run test:integration   # requires Docker
+npm run test:e2e           # requires Docker
+npm run typecheck && npm run lint
+
+# Go
+go test ./...                                  # unit
+go test -count=1 -tags=integration ./...       # integration + e2e (Docker), -count=1 defeats test caching
+go test -race ./...
+```
+
+CI (GitHub Actions) runs all of the above; `ubuntu-latest` runners ship with Docker, which
+Testcontainers uses directly.

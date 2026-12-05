@@ -1,0 +1,34 @@
+# Roadmap and Milestone Gates
+
+Each milestone ends with a **pause for review** (spec §1) unless explicitly told to continue. A
+milestone is done only when its gate was **executed** and the output recorded, not when the code
+"looks done".
+
+| Milestone | Deliverable | Gate (must be run, output recorded) | Status |
+|---|---|---|---|
+| M0 | Node scaffold: `package.json` + lockfile, TypeScript strict, Vitest projects (unit/integration/e2e), ESLint, `.nvmrc` | `npm run test:unit` executes (a trivial test passes); `npm run typecheck` passes | Not started |
+| M1 | Domain + clock: `Appointment`, status transitions, future rule, slot grid, domain errors | RED/GREEN/REFACTOR entries in `tdd-log.md` for **each** rule | Not started |
+| M2 | `AppointmentService`, ports, in-memory fake, recording notifier, fixed clock | Unit suite green; notification ordering and failure tests present | Not started |
+| M3 | `db/migrations`, PostgreSQL adapter, Testcontainers setup, repository contract suite | Integration suite green against real PostgreSQL 16; contract suite green on fake **and** PostgreSQL | Not started |
+| M4 | Tenant isolation + concurrency | Cross-tenant negative tests; naive + barrier-coordinated concurrency tests; mutation checks recorded | Not started |
+| M5 | Fastify HTTP API, test auth adapter, error mapping, E2E | HTTP component + E2E suites green; E2E boundary documented | Not started |
+| M6 | Go implementation + `conformance/` suite | Go unit + integration (`-tags=integration`) + `-race` green; conformance suite green against **both** servers | Not started |
+| M7 | GitHub Actions CI + README completion | Green CI run from a clean checkout (link recorded) | Not started |
+| M8 | k6 performance exercise, both servers | Report with hardware, config, p50/p95/p99, RPS, expected vs unexpected errors, bottlenecks | Not started |
+
+## Prerequisites per milestone
+
+| Needed from | Requirement | State on 2026-12-05 |
+|---|---|---|
+| M0 | Node.js (LTS line) + npm | v26.13.0 / 11.20.0: OK |
+| M3 | Docker daemon | OrbStack installed but **not running**: start it before M3 |
+| M6 | Go ≥ 1.22 (routing patterns) | **Not installed**: `brew install go` |
+| M8 | k6 | Not checked yet |
+
+## Decisions D1–D3 (recommendations adopted as defaults on 2026-12-05 for the autonomous build; the author may revert)
+
+| ID | Question | Recommendation | Affects |
+|---|---|---|---|
+| D1 | Enforce a slot grid? | Yes, 15 minutes, reject misaligned ([ADR-0008](adr/0008-timestamp-and-slot-contract.md)) | M1 tests for BR2 |
+| D2 | Does the first cancellation request a notice? | Yes, exactly one, best-effort ([ADR-0004](adr/0004-idempotent-cancellation.md)) | M2 notifier port |
+| D3 | Migration tool | dbmate, verified at M3; fallback: tiny runners ([ADR-0007](adr/0007-shared-sql-migrations.md)) | M3 |

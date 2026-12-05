@@ -1,0 +1,10 @@
+node_modules/
+coverage/
+dist/
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store
+/go/bin/
+perf/results/*.json
