@@ -196,10 +196,13 @@ backend-testing-lab/
   node/
     src/{domain,application,infrastructure,http}/
                               # http/: app.ts (buildApp), appointment-routes.ts, schemas.ts, rfc3339.ts,
-                              #   request-body.ts, error-mapping.ts, auth.ts, config.ts,
+                              #   request-body.ts, error-mapping.ts, http-errors.ts, http-status.ts, envelope.ts,
+                              #   appointment-dto.ts, auth.ts, config.ts,
                               #   server.ts (composition root), main.ts (npm start)
-                              # infrastructure/: PostgreSQL repository + pool, logging notifier, JSON logger, clocks
+                              # infrastructure/: PostgreSQL repository + row mapper + pool, logging notifier,
+                              #   JSON logger, clocks
     tests/{unit,integration,e2e}/
+    tests/unit/{domain,application,infrastructure}/  # unit tests (no Docker)
     tests/unit/http/          # HTTP component tests: app.inject() with fakes (no Docker)
     tests/e2e/support/        # E2E server lifecycle, fetch client, child-process runner
     tests/contract/           # repository contract suite, run on the fake (unit) and PostgreSQL (integration)
@@ -222,9 +225,10 @@ backend-testing-lab/
     go.mod  go.sum  .golangci.yml   # golangci-lint: depguard enforces the dependency rule
   conformance/                # black-box HTTP suite run against both servers (ADR-0001, M6b): own package.json,
                               #   support/ (container + dbmate, server process, fetch client), tests/; TARGET=node|go
-  perf/                       # k6 scripts (M8)
-  docs/
-  .github/workflows/
+  perf/                       # k6 scripts (M8; not created yet)
+  docs/                       # spec, contract, architecture, testing strategy, ADRs, TDD log, verification
+  .github/workflows/ci.yml    # GitHub Actions (M7): node, go and conformance (matrix node/go) jobs
+  README.md
 ```
 
 Deviation from the spec's suggested layout: migrations moved from `node/migrations` +

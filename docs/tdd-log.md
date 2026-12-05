@@ -82,6 +82,8 @@ on the behavior), not because of a typo, missing import, or compile error. A com
 | 2026-12-05 | Go HTTP: path id not validated (`r.PathValue("id"), true`) | `conformance:go` 5 failed: malformed path ids → `expected { status: 500, … } to deeply equal { status: 400, … }` (PostgreSQL 22P02 surfaces as 500) + the database-failure test | Yes, `cmp` identical |
 | 2026-12-05 | Node HTTP: `BEARER_PATTERN` without the `i` flag | `conformance:node`: `accepts the Bearer scheme in lower case → 201` (`Tests  1 failed \| 106 passed (107)`) | Yes, `cmp` identical |
 | 2026-12-05 | Go dependency rule: `internal/httpapi/dto.go` imports `github.com/jackc/pgx/v5` | `golangci-lint run ./...` → `import 'github.com/jackc/pgx/v5' is not allowed from list 'httpapi': … (depguard)` | Yes, `0 issues.` |
+| 2026-12-05 | CI workflow: `${{ matrix.target }}` → `${{ matrix.targt }}` in the conformance step | `actionlint` exit 1: `property "targt" is not defined in object type {target: string} [expression]` | Yes, `cmp` identical, `actionlint` exit 0 |
+| 2026-12-05 | CI workflow: `run: go mod download` → `run: cd $GITHUB_WORKSPACE/go && ls *.mod` | `actionlint` exit 1 (shellcheck): `SC2035 … Use ./*glob* or -- *glob*` + `SC2086 … Double quote to prevent globbing and word splitting` | Yes, `cmp` identical, `actionlint` exit 0 |
 
 ## Entries
 
@@ -1267,3 +1269,41 @@ PostgreSQL 16 with the real migrations. A compile error is a pre-RED; a stub wit
   the `json.Marshal` failure branch of `writeJSON`, the `http.ErrAbortHandler` re-panic, `Compose`/listen/serve/shutdown error
   returns, and the `clock.System` branch of the composition root (the process tests run it in a child process, which `-cover`
   does not see; `cmd/api/main.go` likewise). Test helpers: apptest 91.0%, pgtest 78.4%.
+
+---
+
+## M7 – CI workflow and the clean-checkout proof
+
+M7 adds no production behavior, so it has no RED/GREEN cycle. Its infrastructure behaviors are checked by executed
+commands; the full table is in [verification.md](verification.md).
+
+### M7 – The CI workflow is valid, and its linter catches mistakes
+
+- **Expected behavior:** `.github/workflows/ci.yml` passes `actionlint` (with shellcheck on every `run:` script), and a
+  broken workflow does not.
+- **Evidence:** `actionlint` (repository root) → exit 0, no output. Two mutations (rows above) turned it red: an undefined
+  matrix property (`[expression]`) and an unquoted variable plus a bare glob in a `run:` script (`SC2086`, `SC2035`).
+- **Trade-offs:** actionlint checks syntax, expressions, and shell. It cannot prove that the pinned majors
+  (`actions/checkout@v7`, `setup-node@v7`, `setup-go@v7`, `upload-artifact@v7`, `golangci-lint-action@v9`) accept these
+  inputs. The inputs were checked against each action's `action.yml` at those tags (`gh api …/contents/action.yml?ref=v7`).
+
+### M7 – Every suite passes from a fresh clone with empty caches
+
+- **Expected behavior:** someone who clones the repository and has Node 26, Go 1.27 and Docker can run every CI command
+  with no hidden local state (no installed `node_modules`, no Go test cache, no module cache).
+- **Evidence:** `git clone` of `450f79b` into `mktemp -d`, with `npm_config_cache`, `GOMODCACHE`, `GOCACHE` and
+  `GOLANGCI_LINT_CACHE` pointed at empty directories; 21 steps, all exit 0. Node: `Tests  171 passed (171)` unit,
+  `Tests  36 passed (36)` integration, `Tests  26 passed (26)` E2E, `Tests  233 passed (233)` with coverage of `src/` (Statements
+  90.73% (284/313)). Go: `0 issues.`, `ok …/postgres 4.514s`, `ok …/server 5.655s`, race run with no `DATA RACE`, 303
+  passing tests + subtests in `-json`. Conformance: `Tests  107 passed (107)` against Node and against Go.
+- **Trade-offs / open questions:** this ran on macOS arm64. The CI runner is linux-x64; only dbmate was run there (next entry).
+  The first real GitHub Actions run is pending a push by the author.
+
+### M7 – D3: dbmate's npm binary works on linux-x64
+
+- **Expected behavior:** `npm ci` from the committed lockfile installs a dbmate binary for the CI runner's platform, and it applies,
+  rolls back and re-applies `db/migrations` on PostgreSQL 16.
+- **Evidence:** `docker run --platform linux/amd64 node:26-bookworm-slim` (`uname -m: x86_64`) on a private network with
+  `postgres:16-alpine`: `ls node_modules/@dbmate` → `linux-x64`; `dbmate version 2.38.2`; `Applied: 20261205200623_create_appointments.sql`;
+  `Applied: 1 · Pending: 0`; `Rolled back: …`; `Applied: …`; `pg_indexes` → `CREATE UNIQUE INDEX unique_active_appointment … WHERE
+  ((status)::text = 'scheduled'::text)`. ADR-0007's status now reads "dbmate accepted"; the tiny-runner fallback was never needed.

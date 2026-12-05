@@ -92,9 +92,15 @@ email delivery, billing, UI, production deployment. Each has a documented evolut
 
 ## 7. Environment findings (2026-12-05, this machine)
 
-| Prerequisite | Found | Action before the milestone that needs it |
-|---|---|---|
-| Node.js | v26.13.0, npm 11.20.0 | OK (Node 26 is the active LTS line). Pin in `.nvmrc` and CI at M0. |
-| Docker | OrbStack installed, **daemon not running** | Start OrbStack before M3 (integration tests). Tests must fail loudly, never fall back to in-memory. |
-| Go | **Not installed** | `brew install go` before M6. |
-| psql | 16.15 (Homebrew) | Optional, useful for manual inspection only. Tests never use the local server. |
+| Prerequisite | Found at analysis time | Action before the milestone that needs it | State at M7 (end of build) |
+|---|---|---|---|
+| Node.js | v26.13.0, npm 11.20.0 | OK (Node 26 is the active LTS line). Pin in `.nvmrc` and CI at M0. | Pinned: `node/.nvmrc` = 26; CI reads it (`setup-node` `node-version-file`). |
+| Docker | OrbStack installed, **daemon not running** | Start OrbStack before M3 (integration tests). Tests must fail loudly, never fall back to in-memory. | OrbStack running (server 29.8.2, linux/arm64); every container suite uses Testcontainers on dynamic ports. |
+| Go | **Not installed** | `brew install go` before M6. | Go 1.27.4 (Homebrew); `go.mod` says `go 1.27`; CI reads it (`setup-go` `go-version-file`). |
+| golangci-lint | not checked | Needed at M6. | 2.15.0 (Homebrew); CI pins v2.15.0 (its release binary is built with go1.27.0). |
+| actionlint, shellcheck | not checked | Needed at M7. | actionlint 1.7.12, shellcheck 0.12.0 (Homebrew). |
+| psql | 16.15 (Homebrew) | Optional, useful for manual inspection only. Tests never use the local server. | Unchanged; never used by tests. |
+| k6 | not checked | Needed at M8. | v2.4.0 installed (not used yet). |
+
+Not available to the autonomous build: `git push` and GitHub repository creation, so the first remote
+GitHub Actions run waits for the author ([verification](verification.md)).

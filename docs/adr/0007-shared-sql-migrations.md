@@ -1,6 +1,8 @@
 # ADR-0007: One set of plain-SQL migrations, shared by both implementations
 
-- **Status:** Accepted (directory and format). Tool choice: **dbmate, accepted for Node at M3 and for Go at M6a** (both verified on macOS arm64, see below); the CI runner is still to verify at M7.
+- **Status:** Accepted. Directory and format: Accepted. Tool: **dbmate, accepted** for Node (M3), Go (M6a) and the
+  conformance suite (M6b), verified on macOS arm64 and, at M7, on linux-x64 (the CI runner's platform) in an amd64
+  container. The tiny-runner fallback was never needed. A real GitHub Actions run is pending a push by the author.
 - **Date:** 2026-12-05
 
 ## Context
@@ -50,6 +52,19 @@ integration tests run the **same** migrations (no schema built only inside test 
 - `conformance/` has its own `dbmate@2.38.2` dev dependency and runs the binary exactly like `npm run db:migrate`
   (`--migrations-dir ../db/migrations --no-dump-schema migrate`, `?sslmode=disable`) against its container before starting
   either server. Neither server migrates on startup, so both are tested against the schema an operator would create.
+
+## Verification on linux-x64 (M7, 2026-12-05)
+
+- The CI runner (`ubuntu-latest`) is linux-x64. GitHub Actions could not be run (the repository is local; agents may not
+  push), so the platform was checked in a `node:26-bookworm-slim` container with `--platform linux/amd64`
+  (`uname -m: x86_64`, node v26.14.0, npm 11.21.3) on a private Docker network with a `postgres:16-alpine` container.
+- `npm ci` from the committed `conformance/package-lock.json` installed `node_modules/@dbmate/linux-x64` (the lockfile records
+  every platform's optional binary, so a lockfile made on macOS works on Linux); `npx dbmate --version` → `dbmate version 2.38.2`.
+- `dbmate --wait … migrate` → `Applied: 20261205200623_create_appointments.sql`; `status` → `Applied: 1 · Pending: 0`;
+  `rollback` → `Rolled back: …`; `migrate` again → `Applied: …`; `pg_indexes` then shows
+  `CREATE UNIQUE INDEX unique_active_appointment … WHERE ((status)::text = 'scheduled'::text)`.
+- The Go side needs no binary (dbmate's Go library is compiled into the test binary), so it has no platform risk.
+- The exact commands are listed in [verification §3](../verification.md).
 
 ## Alternatives considered
 

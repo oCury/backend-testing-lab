@@ -256,7 +256,7 @@ Deliberately break the code, confirm a test fails, restore:
 | Map every `23505` to `SlotUnavailable` | "only that constraint maps" test |
 | Notify before `repository.create` | "no notification after failure" + ordering test |
 
-## 10. Commands (defined at M0/M3/M6)
+## 10. Commands (defined at M0/M3/M6, wired into CI at M7)
 
 ```bash
 # Node
@@ -275,7 +275,7 @@ go test ./...                                  # unit
 go test -count=1 -tags=integration ./...       # integration + e2e (Docker), -count=1 defeats test caching
 go test -race ./...
 go test -race -count=1 -tags=integration ./...  # the integration suite under the race detector
-go vet ./... && golangci-lint run ./...         # .golangci.yml lints integration-tagged files too
+go vet ./... && go vet -tags=integration ./... && golangci-lint run ./...   # .golangci.yml lints integration-tagged files too
 go test -count=1 -tags=integration -coverpkg=./internal/... -coverprofile=cover.out ./... && go tool cover -func=cover.out
 
 # Conformance (Docker; Node target needs `npm ci` in node/, Go target needs the Go toolchain)
@@ -285,5 +285,15 @@ npm run conformance:go
 npm run typecheck
 ```
 
-CI (GitHub Actions) runs all of the above; `ubuntu-latest` runners ship with Docker, which
-Testcontainers uses directly.
+```bash
+# Workflow (repository root)
+actionlint                 # validates .github/workflows/ci.yml (uses shellcheck for run: scripts when installed)
+```
+
+CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs the commands above in three jobs:
+`node` (`npm ci`, typecheck, lint, `test:unit`, `test:coverage`, `test:integration`, `test:e2e`,
+`test:coverage:all` with an lcov artifact), `go` (`go vet` with and without the integration tag,
+golangci-lint v2.15.0, unit, `-tags=integration`, `-race -tags=integration`) and `conformance`
+(matrix `node`/`go`). `ubuntu-latest` runners ship with Docker, which Testcontainers uses directly.
+The same commands were run from a fresh clone with empty caches at M7 ([verification](verification.md));
+the first remote run is pending a push by the author.

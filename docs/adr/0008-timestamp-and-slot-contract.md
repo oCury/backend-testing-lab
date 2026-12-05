@@ -1,6 +1,7 @@
 # ADR-0008: Timestamps are UTC, millisecond-precise, and aligned to a slot grid
 
-- **Status:** UTC + ms precision + output format: Accepted. Slot grid (15 min): **Proposed, awaiting review**.
+- **Status:** Accepted. UTC + ms precision + output format: Accepted. The 15-minute slot grid (D1) was adopted as the default on
+  2026-12-05 for the autonomous build and is enforced in both stacks (`400 SCHEDULED_AT_NOT_ALIGNED`); the author may revert it.
 - **Date:** 2026-12-05
 
 ## Context

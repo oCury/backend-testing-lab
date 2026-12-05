@@ -1,6 +1,7 @@
 # ADR-0004: Idempotent cancellation via an atomic conditional update
 
-- **Status:** Accepted (cancellation notice on first cancel: **Proposed, awaiting review**)
+- **Status:** Accepted. The cancellation notice on the first cancel (D2) was adopted as the default on 2026-12-05 for the
+  autonomous build and is implemented and tested in both stacks (exactly one notice, none on a repeat); the author may revert it.
 - **Date:** 2026-12-05
 
 ## Context
