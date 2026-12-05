@@ -34,6 +34,12 @@ four routes, input validation, an auth adapter, error mapping.
 - Framework defaults that differ (Fastify returns 415 for an unsupported content type, Go's mux
   returns 405 for a wrong method) must be normalized where the contract defines behavior, and are
   declared out of contract where it doesn't ([behavioral-contract.md §8](../behavioral-contract.md)).
+- Node, as built in M5: Fastify's content-type parsers are replaced by one catch-all parser that never
+  fails the request (its 415 and its JSON errors would otherwise bypass the contract); the create
+  handler decides `MALFORMED_REQUEST` after authentication, and cancel ignores its body. Fastify's
+  `FST_ERR_CTP_*` errors (e.g. body over the 1 MiB `bodyLimit`) map to `MALFORMED_REQUEST`.
+  `maxParamLength` is raised from 100 to 16 384, so a long malformed id gets `VALIDATION_FAILED`
+  instead of Fastify's 414. Authentication is an `onRequest` hook (it runs before body parsing).
 
 ## Interview answer (30 s)
 

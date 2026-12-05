@@ -32,7 +32,7 @@ Dependencies point **inward only**. The domain knows nothing about the outside w
 | **Domain** | `Appointment` entity, `AppointmentStatus`, state transitions, domain errors, slot/time rules | nothing project-external | HTTP framework, DB driver, logger, env |
 | **Application** | `AppointmentService` (use cases: create, get, listForDoctor, cancel), port interfaces | domain | HTTP framework, DB driver |
 | **Infrastructure** | `PostgresAppointmentRepository`, migration runner, notifier adapters, system clock | application ports, domain, `pg` / `pgx` | HTTP framework |
-| **HTTP** | routes/handlers, request validation, auth adapter, error → status mapping, composition root | application, domain | DB driver directly |
+| **HTTP** | routes/handlers, request validation, auth adapter, error → status mapping, config, composition root | application, domain, infrastructure (composition root only) | DB driver directly (ESLint `no-restricted-imports`; the pool comes from `infrastructure/postgres-pool.ts`) |
 
 **Why ports belong to the application layer:** the service *declares* what it needs
 ("something that can persist an appointment"), and infrastructure *provides* it. That is
@@ -190,7 +190,13 @@ backend-testing-lab/
   db/migrations/              # shared by both implementations (ADR-0007)
   node/
     src/{domain,application,infrastructure,http}/
+                              # http/: app.ts (buildApp), appointment-routes.ts, schemas.ts, rfc3339.ts,
+                              #   request-body.ts, error-mapping.ts, auth.ts, config.ts,
+                              #   server.ts (composition root), main.ts (npm start)
+                              # infrastructure/: PostgreSQL repository + pool, logging notifier, JSON logger, clocks
     tests/{unit,integration,e2e}/
+    tests/unit/http/          # HTTP component tests: app.inject() with fakes (no Docker)
+    tests/e2e/support/        # E2E server lifecycle, fetch client, child-process runner
     tests/contract/           # repository contract suite, run on the fake (unit) and PostgreSQL (integration)
     tests/support/            # test doubles: in-memory fake, fixed clock, recording notifier/logger, fixtures
     tests/integration/support/  # Testcontainers PostgreSQL 16 lifecycle + dbmate runner

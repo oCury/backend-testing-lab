@@ -12,10 +12,32 @@ Status legend: **[P]** = proposed by Claude and adopted as the default on 2026-1
 - Every request is executed on behalf of exactly one tenant.
 - The tenant is resolved by a **trusted authentication adapter**, never from a free-form client header.
 - In test mode (`APP_ENV=test`) the adapter maps opaque bearer tokens to tenant IDs from a static,
-  injected table: `Authorization: Bearer <test-token>`.
-- No token, unknown token, or malformed header → `401 UNAUTHENTICATED`.
+  injected table: `Authorization: Bearer <test-token>`. The header must match `^Bearer (\S+)$` with
+  the scheme compared case-insensitively: exactly one space, a token without whitespace, nothing after it.
+- No token, unknown token, or malformed header → `401 UNAUTHENTICATED`. Authentication is checked on
+  every endpoint before anything else, including before the body is parsed.
 - The test adapter and the fixed clock are only available when `APP_ENV=test`; with any other value
   the server refuses to start if they are configured.
+
+### 1.1 Server configuration (environment variables, identical for the Node and Go servers)
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `APP_ENV` | yes | `test` enables the two test-only settings below. Any other non-empty value (e.g. `production`) is a normal run. |
+| `PORT` | no (default `3000`) | TCP port, integer `0`–`65535`; `0` picks a free ephemeral port (E2E). The server listens on `0.0.0.0`. |
+| `DATABASE_URL` | yes | `postgres://` or `postgresql://` URL. Add `?sslmode=disable` for a local container (dbmate's driver defaults to TLS). |
+| `FIXED_NOW` | test mode only | RFC 3339 instant with an offset (e.g. `2030-01-15T13:00:00Z`): the clock always returns it. Unset in test mode → system clock. |
+| `TEST_AUTH_TOKENS` | test mode only | JSON object `{"<token>": "<tenant uuid>", …}`. Tokens are non-empty, without whitespace. Unset → no token is valid (every request is 401). |
+
+Startup rules:
+- `FIXED_NOW` or `TEST_AUTH_TOKENS` **present** (even empty) while `APP_ENV` is not exactly `test` → the
+  process prints one line naming the variable on stderr and exits with code `1` without listening.
+- Any invalid value → the same, naming the variable. Error text never echoes `DATABASE_URL` (it may hold a password).
+- Outside test mode no other authentication adapter exists yet, so every request is `401` (fail closed, ADR-0003).
+- `SIGTERM` / `SIGINT`: stop accepting connections, finish in-flight requests, close the pool, exit `0`.
+- Logs are JSON lines on stdout. The email stand-in logs `confirmation requested …` /
+  `cancellation_notice requested …` with the appointment's IDs; nothing is sent.
+- Migrations are **not** run by the server: `npm run db:migrate` (dbmate, `db/migrations`) runs them separately.
 
 ## 2. Data representation
 
@@ -24,6 +46,11 @@ Status legend: **[P]** = proposed by Claude and adopted as the default on 2026-1
 | `id` | UUID string | Server-generated (v4). Lowercase canonical form in responses. |
 | `doctor_id` | UUID string | Required on create. Membership in the tenant is **not** validated in the MVP. |
 | `patient_id` | UUID string | Required on create. Membership in the tenant is **not** validated in the MVP. |
+
+A "UUID" on input (body fields and path `:id`) is exactly 36 characters: 8-4-4-4-12 hexadecimal digits,
+any case, any version (`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`).
+Braces, `urn:uuid:` prefixes and unhyphenated forms are rejected. Accepted UUIDs are normalized to
+lowercase, so a response echoes the lowercase form.
 | `scheduled_at` | RFC 3339 string | Input: must include an explicit offset (`Z` or `±hh:mm`); normalized to UTC. Output: always `YYYY-MM-DDTHH:mm:ss.sssZ`. |
 | `status` | enum | `scheduled` \| `cancelled` \| `completed` |
 
@@ -37,6 +64,10 @@ JSON field names are `snake_case`. Unknown fields in request bodies are rejected
 1. Must be **strictly later** than the injected clock's `now` (BR2). Equal to `now` is rejected.
 2. **[P]** Must be aligned to the slot grid: minutes ∈ {00, 15, 30, 45}, seconds = 0, milliseconds = 0.
 3. Input with more than 3 fractional-second digits is rejected (the contract precision is ms).
+4. Accepted input format: `YYYY-MM-DDTHH:mm:ss[.f{1,3}](Z|±hh:mm)`, with an uppercase `T` and `Z`. The
+   date must exist (no Feb 30), hour ≤ 23, minute and second ≤ 59 (no leap second), and the offset at
+   most `±23:59`. Fraction digits are decimal fractions (`.5` = 500 ms). Anything else is
+   `VALIDATION_FAILED`.
 
 ## 3. Response envelope
 
@@ -105,14 +136,15 @@ not an error. Unbounded in the MVP (documented limitation).
 | `completed` | `409 INVALID_STATE_TRANSITION` | none |
 | missing / other tenant | `404 APPOINTMENT_NOT_FOUND` | none |
 
-Request body: none (an empty body or `{}` is accepted).
+Request body: none. The body is **ignored**: no body, `{}`, an empty or even invalid body are all
+accepted and change nothing.
 
 ## 5. Error catalogue
 
 | HTTP | `error.code` | When |
 |---|---|---|
-| 400 | `MALFORMED_REQUEST` | Body is not valid JSON, or `Content-Type` is not `application/json` on a POST that needs a body. |
-| 400 | `VALIDATION_FAILED` | Missing/extra fields, wrong types, malformed UUID (body or path), timestamp without offset or with >3 fractional digits. |
+| 400 | `MALFORMED_REQUEST` | On `POST /appointments`: no body, an empty body, a body that is not valid JSON, a `Content-Type` whose media type is not `application/json` (parameters such as `charset` are allowed), or a body over 1 MiB (1 048 576 bytes; the catalogue has no 413). |
+| 400 | `VALIDATION_FAILED` | Body is valid JSON but not an object with exactly the three fields; wrong types; malformed UUID (body or path, of any length); timestamp not in the §2 format. |
 | 400 | `SCHEDULED_AT_NOT_IN_FUTURE` | `scheduled_at <= now` (BR2). |
 | 400 | `SCHEDULED_AT_NOT_ALIGNED` **[P]** | Not on the slot grid. |
 | 401 | `UNAUTHENTICATED` | Tenant context cannot be resolved. |

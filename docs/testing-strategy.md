@@ -11,7 +11,7 @@
 | **Unit** | Domain + application service | Repository (in-memory fake), notifier (mock), clock (fixed) | ms, no Docker | BR1, BR2, BR5 (transitions), BR8, BR9, slot grid, ordering of side effects |
 | **Repository contract** | The repository *interface's* promises | Runs twice: once on the fake, once on PostgreSQL | ms + seconds | That the fake behaves like the real adapter |
 | **Integration** | PostgreSQL 16 in a container, real migrations, real driver | Nothing in the persistence path | seconds | BR3, BR4, BR6, BR7 (storage), FR07 ordering, 23505 mapping, concurrency |
-| **HTTP component** | Routing, validation, auth adapter, error mapping, service | Repository fake, notifier mock, fixed clock | ms | Status codes, error codes, envelope, validation order |
+| **HTTP component** (`tests/unit/http/`, runs in the `unit` project) | Routing, validation, auth adapter, error mapping, service | Repository fake, notifier mock, fixed clock | ms | Status codes, error codes, envelope, validation order |
 | **E2E** | Real server process/listener, real repository, real PostgreSQL container | Email (recording/logging adapter), clock (fixed via test mode), auth (test token adapter) | seconds | FR09 workflows, BR7 at the public boundary, concurrent HTTP booking |
 | **Conformance** (M6) | Black-box HTTP against *either* server | Same substitutions as E2E | seconds | Node and Go satisfy the same contract |
 | **Performance** (M8) | Full stack | Synthetic data | minutes | FR10: measured, not asserted |
@@ -158,13 +158,37 @@ SLOT_UNAVAILABLE`, one row. This is the user-visible guarantee; §6.2 is the mec
 
 ## 7. E2E: what the boundary covers, honestly
 
-Real: HTTP listener on an ephemeral port, routing, validation, auth adapter, service, PostgreSQL
-adapter, migrations, PostgreSQL 16.
+Node implementation (M5): `node/tests/e2e/`, run with `npm run test:e2e` (Docker required).
+
+Real:
+- The composition root (`startServer` in `src/http/server.ts`) built from an environment that goes
+  through the same `loadConfig` as production, listening on `0.0.0.0` with `PORT=0` (ephemeral port).
+  Requests are real HTTP over TCP (`fetch` to `127.0.0.1:<port>`).
+- Routing, body parsing, validation, the auth adapter, error mapping, the service, the PostgreSQL
+  adapter and its pool, and PostgreSQL 16 (`postgres:16-alpine` via Testcontainers, dynamic port).
+- The schema, created by the real dbmate binary from `db/migrations`.
+- `server-process.test.ts` also starts the real entry point (`node src/http/main.ts`, exactly what
+  `npm start` runs) as a separate OS process: startup refusal, the JSON logs (including the logging
+  notifier), and graceful shutdown on `SIGTERM`.
 
 Still substituted (and therefore **not** covered by E2E):
-- **Email delivery** → logging/recording adapter. No SMTP, no provider API, no delivery guarantees.
-- **Identity** → static test-token adapter. Real token verification is out of scope.
-- **Time** → fixed clock in test mode.
+- **Email delivery** → a recording notifier injected into the composition root (the process test
+  uses the real logging notifier, which only logs). No SMTP, no provider API, no delivery guarantees,
+  no retries.
+- **Identity** → the static test-token adapter (`TEST_AUTH_TOKENS`). Real token verification, expiry
+  and authorization are out of scope; outside test mode every request is 401.
+- **Time** → the fixed clock (`FIXED_NOW=2030-01-15T13:00:00Z`), only possible because `APP_ENV=test`.
+- **Logs** → in-process tests inject a recording logger instead of stdout so they can assert that
+  details reach the log and not the client.
+- **Deployment shape** → one process, one database, no TLS, no proxy or load balancer, a fresh
+  database per test file. Pool exhaustion, slow networks and multi-instance races are not exercised
+  (concurrent requests hit one process; the database constraint is what makes multi-instance safe,
+  and that is proven at integration level, §6).
+
+What E2E adds over the HTTP component tests: the real wiring (a mutation that ignores `FIXED_NOW`
+in the composition root fails only here), real SQL behind the status codes (10 concurrent POSTs →
+one 201, nine 409, one row), tenant isolation through the public API, and failure of the real
+database under a running server (500 without driver details, the process keeps serving).
 
 Anyone reading "E2E passed" must read this list next to it.
 
@@ -172,6 +196,8 @@ Anyone reading "E2E passed" must read this list next to it.
 
 - **Coverage** measures which lines executed, not whether anything was asserted. A test that calls
   `create()` and asserts nothing yields 100% coverage of the create path. Recorded as a diagnostic.
+  It can also under-report: `src/http/main.ts` shows 0% because the E2E test runs it in a child
+  process, which vitest's v8 coverage does not instrument.
 - **`go test -race`** detects unsynchronized access to the *same Go memory* from goroutines in *one
   process*. Double booking is a race between *database transactions*, possibly from different
   processes on different machines. The race detector cannot see it. Only the database constraint
@@ -201,7 +227,9 @@ npm run test:integration   # requires Docker
 npm run test:e2e           # requires Docker
 npm run typecheck && npm run lint
 npm run test:coverage      # unit project + v8 coverage of src/domain and src/application (80% thresholds)
-npm run test:coverage:all  # unit + integration projects, v8 coverage of all of src/ (requires Docker)
+npm run test:coverage:all  # unit + integration + e2e projects, v8 coverage of all of src/ (requires Docker)
+npm start                  # the server (env: docs/behavioral-contract.md §1.1)
+npm run db:migrate         # apply db/migrations with dbmate to $DATABASE_URL
 
 # Go
 go test ./...                                  # unit

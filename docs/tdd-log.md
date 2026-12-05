@@ -45,6 +45,16 @@ on the behavior), not because of a typo, missing import, or compile error. A com
 | 2026-12-05 | Node PG adapter: map **every** `23505` to `SlotUnavailableError` (constraint check removed) | contract (PG) `rejects a duplicate id in a free slot with an error that is NOT SlotUnavailableError` + `lets a duplicate PRIMARY KEY (23505 on appointments_pkey) propagate unchanged, …` (`Tests  2 failed \| 84 passed (86)`) | Yes, `Tests  86 passed (86)` |
 | 2026-12-05 | Node service: `requestConfirmation` before `repository.create` (re-run with the real repository) | `requests exactly one confirmation, and only after the appointment is persisted (checked inside the mock)` + `BR8: requests no confirmation when the repository rejects the insert, …` + integration `10 concurrent creates for one slot: … one confirmation` (10 confirmations; `Tests  3 failed \| 83 passed (86)`) | Yes, `Tests  86 passed (86)` |
 | 2026-12-05 | Node PG adapter: cancel `UPDATE` without `AND status = 'scheduled'` (no compare-and-set) | contract (PG) `reports "already_cancelled" on a repeated cancel` + contract (PG) `reports "not_cancellable" for a completed appointment …` + barrier `A cancels and commits: … already_cancelled` + `10 concurrent cancels of one appointment: … exactly one cancellation notice` (`Tests  4 failed \| 82 passed (86)`) | Yes, `Tests  86 passed (86)` |
+| 2026-12-05 | Node HTTP: UUID schema without `.toLowerCase()` | `accepts upper-case UUIDs and answers in the lower-case canonical form` (`Tests  1 failed \| 4 passed \| 5 skipped (10)`) | Yes, `cmp` identical |
+| 2026-12-05 | Node HTTP: RFC 3339 parser ignores the offset (`- 0 * offsetMinutes`) | `normalizes a scheduled_at with offset +02:00 …` + `… -05:00 with milliseconds …` (`Tests  2 failed \| 3 passed \| 5 skipped (10)`) | Yes, `cmp` identical |
+| 2026-12-05 | Node HTTP: fraction digits `padEnd` → `padStart` (".5" read as 5 ms) | **Survived** the HTTP normalization tests (`Tests  5 passed \| 5 skipped (10)`: 5 ms is also off the grid); killed by the new `parseRfc3339` unit tests (`Tests  2 failed \| 9 passed (11)`) | Yes, `cmp` identical |
+| 2026-12-05 | Node HTTP: `registerBodyParser(app)` removed (Fastify's default parsers) | `POST /appointments/:id/cancel ignores its request body` with an empty JSON body and with invalid JSON (`expected 400 to be 200`, `Tests  2 failed \| 3 passed \| 11 skipped (16)`) | Yes, `cmp` identical |
+| 2026-12-05 | Node JsonLogger: `JSON.stringify` without the try/catch fallback | `never throws: an unserializable context (a cycle) …` (`TypeError: Converting circular structure to JSON`, `Tests  1 failed \| 2 passed (3)`) | Yes, `cmp` identical |
+| 2026-12-05 | Node composition root: `SystemClock` always (FIXED_NOW ignored) | E2E `scheduled_at equal to FIXED_NOW → 400 SCHEDULED_AT_NOT_IN_FUTURE` (`expected 201 to be 400`, `Tests  1 failed \| 16 passed (17)`) | Yes, `cmp` identical |
+| 2026-12-05 | Node PG adapter: `findById` without `tenant_id = $2` (E2E run) | E2E `BR7: B's GET and cancel of A's id are byte-identical …` (`expected [ 200, 404, 500, 404 ] to deeply equal [ 404, 404, 404, 404 ]`) | Yes, `cmp` identical |
+| 2026-12-05 | Node PG adapter: cancel `UPDATE` without `tenant_id = $2` (E2E run) | same E2E test (`expected [ 404, 404, 200, 404 ] …`: B cancelled A's appointment) | Yes, `cmp` identical |
+| 2026-12-05 | Migration: `CREATE UNIQUE INDEX` → `CREATE INDEX` (E2E run) | E2E `10 concurrent POSTs → exactly one 201 …` (`expected [ …(10) ] to have a length of 1 but got 10`) + E2E `409 SLOT_UNAVAILABLE when the slot is taken …` (`Tests  2 failed \| 16 passed (18)`) | Yes, `cmp` identical |
+| 2026-12-05 | Node pool: no `'error'` listener on the `pg.Pool` | E2E `answers 500 INTERNAL_ERROR … and keeps serving`: vitest reports `Unhandled Errors` · `error: terminating connection due to administrator command` (57P01), the event that kills a real process | Yes, `cmp` identical |
 
 ## Entries
 
@@ -701,3 +711,182 @@ The results are in the mutation table at the top of this log. Unmutated baseline
   `Functions    : 100% ( 29/29 )` · `Lines        : 98.8% ( 83/84 )`. The only uncovered line is 82 of
   `postgres-appointment-repository.ts`, the unreachable `scheduled` branch.
 - `npm run test:coverage` (unit only, domain + application) → `Statements   : 100% ( 52/52 )` · `Branches     : 100% ( 15/15 )`.
+
+## M5 – Fastify HTTP layer, configuration, composition root, E2E (Node)
+
+Raw outputs: `scratchpad/tdd/m5/*.txt` of the build session (`hN-red` / `hN-green` per cycle, `mut-*` per mutation).
+HTTP component tests use `app.inject()` with the in-memory fake, the recording notifier, a fixed clock
+(2030-01-15T13:00:00.000Z) and a static token table (`tests/support/http-harness.ts`); they run in the `unit` project
+(`tests/unit/http/`). `buildApp` started as an empty Fastify instance, so every first RED below is an assertion on
+the response, not a missing module.
+
+### HTTP – `POST /appointments` creates: 201, success envelope, snake_case, `.sssZ` (BR1 at the boundary)
+
+- **RED** `npx vitest run --project unit tests/unit/http/appointments-api.test.ts` → `AssertionError: expected 404 to be 201`
+  (`Tests  1 failed (1)`). Right failure: no route yet.
+- **GREEN** route that casts the body, `StaticTokenAuthAdapter` stripping `Bearer `, `success()` + `toAppointmentDto()` →
+  `Tests  1 passed (1)`.
+- **REFACTOR** later (see "Refactor" below).
+
+### ADR-0003 – Unresolvable identity → 401 `UNAUTHENTICATED`, nothing persisted
+
+- **Expected:** no header, unknown token, token without scheme, `Basic`, `Bearer ` with no token, trailing text, and an
+  inherited object key (`Bearer constructor`) are all 401.
+- **RED** `tests/unit/http/authentication.test.ts` → `AssertionError: expected 201 to be 401`, `Tests  7 failed (7)`.
+  The handler created appointments for an unresolved tenant.
+- **GREEN** `onRequest` hook in an encapsulated plugin (runs before body parsing), `HttpProblem.unauthenticated()`,
+  strict `^Bearer (\S+)$` (scheme case-insensitive), lookup in a `Map` (not a plain object) → `Tests  8 passed (8)`.
+- **Characterization (passed first run):** 401 on `GET /appointments/:id`, `GET /doctors/:id/appointments` and cancel,
+  before the id is validated (`h14-first`, `Tests  91 passed (91)`). The hook already covered every route; its RED is the one above.
+
+### HTTP – `GET /appointments/:id` returns the tenant's appointment in any status
+
+- **RED** → `AssertionError: expected 404 to be 200` (`Tests  1 failed | 1 passed (2)`). **GREEN** route → `Tests  2 passed (2)`.
+
+### BR7 (HTTP) – unknown id and another tenant's id: 404 `APPOINTMENT_NOT_FOUND`, byte-identical bodies
+
+- **RED** → `AssertionError: expected 500 to be 404` (`Tests  1 failed | 2 passed (3)`): the domain error reached
+  Fastify's default handler.
+- **GREEN** `error-mapping.ts`: one table of domain error → status, code and a **fixed** message (so the body cannot
+  vary with anything the caller cannot see) → `Tests  10 passed (10)`. The test compares `response.body` strings.
+
+### HTTP – `GET /doctors/:id/appointments` (tenant + doctor + `scheduled` only, ascending; `[]` when none)
+
+- **RED** → `expected 404 to be 200` (`Tests  1 failed | 3 passed (4)`). **GREEN** route → `Tests  4 passed (4)`.
+
+### BR5 (HTTP) – cancel: 200 `cancelled`, repeated cancel 200, exactly one cancellation notice
+
+- **RED** → `expected 404 to be 200` (`Tests  1 failed | 4 passed (5)`). **GREEN** route → `Tests  5 passed (5)`.
+
+### ADR-0010 – Domain errors map to their status and code through one table, with no notification
+
+- **Cases:** `scheduled_at` = now and past → 400 `SCHEDULED_AT_NOT_IN_FUTURE`; off-grid → 400 `SCHEDULED_AT_NOT_ALIGNED`;
+  past **and** off-grid → `SCHEDULED_AT_NOT_IN_FUTURE` (order); slot taken → 409 `SLOT_UNAVAILABLE`; cancel `completed` →
+  409 `INVALID_STATE_TRANSITION`.
+- **RED** `tests/unit/http/domain-errors.test.ts` → `expected 500 to be 400` ×4, `expected 500 to be 409` ×2,
+  `Tests  6 failed | 1 passed (7)`. The one that passed is the cross-tenant **cancel** 404 (byte-identical), already
+  covered by the table entry from the BR7 cycle: a characterization test.
+- **GREEN** four table rows → `Tests  19 passed (19)`.
+
+### ADR-0010 – Unexpected errors → 500 `INTERNAL_ERROR`, generic message, details only in the log
+
+- **RED** `tests/unit/http/unexpected-errors.test.ts` (stub repository failing with
+  `connect ECONNREFUSED 10.0.0.7:5432 … appointments_pkey`) → the received body was Fastify's default
+  `{ "error": "Internal Server Error", … }` (not the envelope, and its `message` carried the driver text);
+  `Tests  4 failed (4)`.
+- **GREEN** central error handler: known → mapped; unknown → `logger.error(…, { method, url, error })` + generic 500 →
+  `Tests  23 passed (23)`. REFACTOR: `HttpStatus` constants replace literal status numbers.
+
+### Contract §5 – Bodies that are not JSON → 400 `MALFORMED_REQUEST`; authentication still comes first
+
+- **Cases:** invalid JSON, empty body declared as JSON, no body and no `Content-Type`, JSON text sent as `text/plain`,
+  form-encoded. Plus: `application/json; charset=utf-8` is accepted, and invalid JSON without a token is 401.
+- **RED** → `expected 500 to be 400` ×5 (`Tests  5 failed | 2 passed (7)`): Fastify's own 400/415 errors fell into the
+  unknown-error branch. The two passing tests are characterizations (default parser + the existing hook).
+- **GREEN** `request-body.ts`: Fastify's parsers are removed and one catch-all parser turns every body into
+  `JsonBody` or `RejectedBody`, never failing the request; `requireJsonBody()` in the create handler throws
+  `MALFORMED_REQUEST`. A route that ignores its body (cancel) is therefore never rejected for it → `Tests  30 passed (30)`.
+- **Second cycle (body over 1 MiB):** RED → `expected 500 to be 400` (`FST_ERR_CTP_BODY_TOO_LARGE` unmapped). GREEN: any
+  Fastify `FST_ERR_CTP_*` error → `MALFORMED_REQUEST`; `bodyLimit` set by a named constant → `Tests  31 passed (31)`.
+
+### Contract §2 / §5 – Schema validation → 400 `VALIDATION_FAILED`, before the domain rules
+
+- **Cases (21):** each field missing; `tenant_id` and an unknown field present; wrong types; malformed UUIDs (not a UUID,
+  one digit short, in braces); `scheduled_at` without offset, with 4 fractional digits, date only, with a space, Feb 30,
+  hour 24, offset `+24:00`; body is an array, `null`, a string. Plus: malformed `doctor_id` + past time →
+  `VALIDATION_FAILED` (schema before domain).
+- **RED** `tests/unit/http/validation.test.ts` → `Tests  22 failed (22)` with `expected 201 to be 400` (accepted
+  unchecked), `expected 500 to be 400` (crashed on `null`), and wrong codes.
+- **GREEN** `schemas.ts`: `z.strictObject` with a UUID regex (8-4-4-4-12 hex, any case) and a strict RFC 3339 parser
+  (`rfc3339.ts`: explicit offset, ≤ 3 fraction digits, calendar and clock fields must exist) → `Tests  53 passed (53)`.
+- **Honesty note:** two behaviors were written in this GREEN step ahead of their tests: lower-casing UUIDs and applying
+  the offset (plus reading fraction digits as tenths/hundredths). The normalization tests added next passed on first run
+  (`h12-first`, `Tests  5 passed | 5 skipped (10)`). Their REDs come from mutations (table above). One mutation
+  (`padEnd` → `padStart`) **survived** them, because 5 ms and 500 ms are both off the grid. It was killed by new
+  `parseRfc3339` unit tests (`tests/unit/http/rfc3339.test.ts`, 11 tests incl. year `0050`, which `Date.UTC` would map to 1950).
+
+### Contract §5 – Malformed UUID path parameters → 400 `VALIDATION_FAILED`; an upper-case path id is accepted
+
+- **RED** `tests/unit/http/path-params.test.ts` → `Tests  13 failed (13)` with `expected 404 to be 400` (looked up as is),
+  `expected 200 to be 400` (doctor schedule answered `[]`), `expected 414 to be 400` (a 200-character id hit Fastify's
+  `maxParamLength` of 100) and `expected 404 to be 200` (upper-case id).
+- **GREEN** `validate(idPathParams, request.params)` in each route and `maxParamLength: 16_384` → `Tests  82 passed (82)`.
+
+### Contract §4.4 – Cancel ignores its request body; BR9 at the HTTP layer
+
+- **Characterization (passed first run, `h14-first`):** cancel with no body, `{}`, an empty JSON body, invalid JSON or
+  `text/plain` → 200. RED by mutation: restoring Fastify's default parsers fails the empty-JSON and invalid-JSON cases
+  (`expected 400 to be 200`). BR9: a notifier that throws still yields 201, the row exists, one error is logged with the
+  `appointmentId`; the behavior lives in the service (M2), so this is a boundary characterization.
+
+### Refactor (HTTP)
+
+- `buildApp` exceeded 50 lines. Routes and the auth hook moved to `appointment-routes.ts`, error handling to
+  `handleError()`. The hook switched to the callback form (`done(HttpProblem.unauthenticated())`) because
+  `require-await` flagged the async form. `npx vitest run --project unit tests/unit/http/` → `Tests  91 passed (91)`;
+  `tsc --noEmit` and `eslint .` clean.
+
+### Configuration – `loadConfig` (APP_ENV, PORT, DATABASE_URL, FIXED_NOW, TEST_AUTH_TOKENS)
+
+- **Expected:** a test-mode env yields the fixed clock and a token → tenant map (tenant UUIDs lower-cased); a production
+  env without test settings is valid, and `PORT` defaults to 3000; `FIXED_NOW` or `TEST_AUTH_TOKENS` present (even empty)
+  with `APP_ENV` other than exactly `test` → `ConfigError` naming the variable; invalid values are rejected by name;
+  `DATABASE_URL` is never echoed.
+- **RED** against a stub that returned an empty config → `Tests  23 failed (23)` (`expected '' to be 'test'`,
+  `Error: expected loadConfig to throw a ConfigError`).
+- **GREEN** `config.ts` → `Tests  23 passed (23)`.
+
+### Infrastructure – `LoggingNotifier` (email stand-in), `JsonLogger`, `SystemClock`
+
+- `LoggingNotifier` RED → `expected [] to deeply equal [ { …(2) } ]` ×2; GREEN → `Tests  2 passed (2)`. (The test was
+  reshaped between RED and GREEN, from default parameters to an explicit `status` column, with the same assertions.)
+- `JsonLogger` RED → `expected [] to have a length of 2 but got +0` and the Error serialization case; GREEN →
+  `Tests  2 passed (2)`. Slip: its never-throw fallback was written in that GREEN without a test. The test was added
+  afterwards and passed on its first run; its RED is the mutation in the table (`TypeError: Converting circular structure to JSON`).
+- `SystemClock` RED (stub returned epoch 0) → `expected 0 to be greater than or equal to 1796502575698`; GREEN → full unit
+  run `Tests  171 passed (171)`. `FixedClock` moved from `tests/support` to `src/infrastructure/clocks.ts` (the server uses it
+  in test mode); `tests/support/fixed-clock.ts` re-exports it.
+
+### E2E (spec §8.3) – real listener on port 0, real composition root, PostgreSQL 16 container, real dbmate migrations
+
+Fixture: `tests/e2e/support/e2e-server.ts` builds the env (`APP_ENV=test`, `PORT=0`, `DATABASE_URL` from the container,
+`FIXED_NOW=2030-01-15T13:00:00Z`, `TEST_AUTH_TOKENS`), runs it through `loadConfig`, and starts `startServer()` with a
+recording notifier and a recording logger. Requests go over `fetch` to `127.0.0.1:<port>`. TRUNCATE runs before each test,
+and the server (and with it the pool) is closed before the container stops.
+
+- **Workflow** (`appointments-workflow.test.ts`): pre-RED with a `startServer` stub that rejected (`Error: not implemented`
+  in `beforeAll`, scaffolding, not a behavioral RED). GREEN with the composition root (`server.ts`: pool → PostgreSQL
+  repository → service; `FixedClock` when `FIXED_NOW` is set; token table or an empty one, i.e. fail closed) →
+  `Tests  1 passed (1)`. The test asserts the rows in PostgreSQL after every step, and the exact confirmation and
+  cancellation notices.
+- **Error catalogue** (`error-catalogue.test.ts`, 17 tests), **tenant isolation** (3) and **concurrent booking**
+  (10 POSTs → one 201, nine 409, one row, one confirmation) passed on their first run (`Tests  17 passed (17)`,
+  `Tests  4 passed (4)`): the behavior was built and proven at lower levels. Their REDs at this level are the E2E
+  mutations in the table: composition root ignoring `FIXED_NOW`, tenant filter removed from `findById` and from the cancel
+  `UPDATE`, unique index made non-unique.
+- **Database disappears under a running server** (`infrastructure-failure.test.ts`): container stopped after one booking →
+  the idle pooled client's 57P01 is logged, `POST` and `GET` answer 500 `INTERNAL_ERROR` with no driver text, both are
+  logged with their URL, and the process still answers a 400 afterwards. Passed first run. RED by mutation: without the
+  pool `'error'` listener vitest reports `Unhandled Errors … terminating connection due to administrator command`.
+- **Server process** (`server-process.test.ts`, spawns `node src/http/main.ts` like `npm start`): RED against a no-op
+  `main.ts` → `expected +0 to be 1` (refusal cases) and `server process did not log "server listening"`,
+  `Tests  3 failed (3)`. GREEN `main.ts` (config error → one stderr line, exit code 1; JSON log `server listening` with the
+  port; SIGTERM/SIGINT → `app.close()` → pool closed → `server stopped`, exit 0) → `Tests  3 passed (3)`.
+
+### M5 gate (re-runs M0–M4 suites)
+
+- `npm run typecheck` → exit 0 · `npm run lint` → exit 0 (new rule: `src/http/**` may not import `pg`)
+- `npm run test:unit` → `Test Files  16 passed (16)` · `Tests  171 passed (171)` · `Duration  461ms` (no Docker)
+- `npm run test:integration` → `Test Files  4 passed (4)` · `Tests  36 passed (36)`
+- `npm run test:e2e` → `Test Files  6 passed (6)` · `Tests  26 passed (26)` · `Duration  14.65s`
+- `npm run test:coverage:all` (now unit + integration + e2e over `src/**`) → `Tests  233 passed (233)` ·
+  `Statements   : 90.73% ( 284/313 )` · `Branches     : 92.53% ( 124/134 )` · `Functions    : 95% ( 95/100 )` ·
+  `Lines        : 90.9% ( 280/308 )`. Uncovered: `src/http/main.ts` (0%: it runs in a child process in
+  `server-process.test.ts`, which v8 coverage in vitest does not see), `server.ts` 52-53 (the non-TCP address guard) and
+  the known unreachable line 82 of the PostgreSQL repository.
+- `npm run test:coverage` (unit, domain + application) → `Statements   : 100% ( 52/52 )` · `Branches     : 100% ( 15/15 )`.
+- README smoke check, by hand, against a throwaway `postgres:16-alpine` on a random host port: `npm run db:migrate` →
+  `Applied: 20261205200623_create_appointments.sql`; `npm start` → `{"port":60761,…,"msg":"server listening"}`;
+  `curl` create → 201 envelope with `"scheduled_at":"2030-01-15T14:00:00.000Z"`; SIGTERM → `"msg":"server stopped"`.
+  It also showed Fastify's `FSTDEP022` deprecation for a top-level `maxParamLength`; moved to `routerOptions`, path-param
+  tests re-run → `Tests  13 passed (13)`, no warning.
