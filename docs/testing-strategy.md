@@ -11,9 +11,9 @@
 | **Unit** | Domain + application service | Repository (in-memory fake), notifier (mock), clock (fixed) | ms, no Docker | BR1, BR2, BR5 (transitions), BR8, BR9, slot grid, ordering of side effects |
 | **Repository contract** | The repository *interface's* promises | Runs twice: once on the fake, once on PostgreSQL | ms + seconds | That the fake behaves like the real adapter |
 | **Integration** | PostgreSQL 16 in a container, real migrations, real driver | Nothing in the persistence path | seconds | BR3, BR4, BR6, BR7 (storage), FR07 ordering, 23505 mapping, concurrency |
-| **HTTP component** (`tests/unit/http/`, runs in the `unit` project) | Routing, validation, auth adapter, error mapping, service | Repository fake, notifier mock, fixed clock | ms | Status codes, error codes, envelope, validation order |
+| **HTTP component** (Node `tests/unit/http/`, runs in the `unit` project; Go `internal/httpapi`, `httptest.NewRecorder`) | Routing, validation, auth adapter, error mapping, service | Repository fake, notifier mock, fixed clock | ms | Status codes, error codes, envelope, validation order |
 | **E2E** | Real server process/listener, real repository, real PostgreSQL container | Email (recording/logging adapter), clock (fixed via test mode), auth (test token adapter) | seconds | FR09 workflows, BR7 at the public boundary, concurrent HTTP booking |
-| **Conformance** (M6) | Black-box HTTP against *either* server | Same substitutions as E2E | seconds | Node and Go satisfy the same contract |
+| **Conformance** (`conformance/`, M6b) | Black-box HTTP against *either* server process (`TARGET=node\|go`), one shared PostgreSQL 16 container | Clock and identity via test mode; email observed through the logging notifier's stdout lines | seconds | Node and Go satisfy the same contract (§7.1) |
 | **Performance** (M8) | Full stack | Synthetic data | minutes | FR10: measured, not asserted |
 
 ## 2. Test doubles: use the right word for the right thing
@@ -198,6 +198,39 @@ database under a running server (500 without driver details, the process keeps s
 
 Anyone reading "E2E passed" must read this list next to it.
 
+Go implementation (M6b): `go/internal/server/*_integration_test.go`, run with
+`go test -count=1 -tags=integration ./...`. Same boundary and the same list of tests as Node: the real
+composition root (`server.Compose`) behind `httptest.NewServer`, the real pgx repository and pool, the
+real migrations (dbmate's Go library), a recording notifier and a captured `slog` logger; plus
+`server.Run` in-process and the binary built from `./cmd/api` as a child process (startup refusal,
+`SIGTERM` → exit 0). The same substitutions apply.
+
+### 7.1 Conformance: one black-box suite, two servers
+
+`conformance/` (its own `package.json` and lockfile; TypeScript + Vitest) asserts the behavioral
+contract over real HTTP, knowing nothing about either implementation:
+
+- `globalSetup` starts one `postgres:16-alpine` container, applies `db/migrations` with dbmate (the
+  same binary as `npm run db:migrate`), and prepares the target: `TARGET=node` runs
+  `node node/src/http/main.ts` (requires `npm ci` in `node/`), `TARGET=go` builds `./cmd/api`.
+- Each test file spawns its own server process with only `APP_ENV=test`, `PORT=0`, `FIXED_NOW`,
+  `TEST_AUTH_TOKENS`, `DATABASE_URL` (and `PATH`), waits for the `server listening` log line, and
+  TRUNCATEs between tests. The suite's own `pg` pool is used only for fixtures the API cannot create
+  (a `completed` row) and for row-level "nothing changed" checks.
+- Notifications are observed through the email stand-in's JSON log lines (contract §1.1). To assert
+  that something was **not** logged, `flushLogs()` books a sentinel appointment and waits for its
+  confirmation line: stdout is one ordered stream, so nothing earlier can still be in flight.
+- Coverage of the contract: every endpoint (§4), every error code and its edges (§5), the validation
+  order, input formats (UUID forms, the strict timestamp grammar, media types, the 1 MiB limit),
+  idempotent cancel with exactly one notice, cross-tenant 404s byte-identical to an unknown id's,
+  output timestamp format, 10 concurrent POSTs → one 201, 10 concurrent cancels → one notice, the
+  process rules (startup refusal, fail-closed auth outside test mode, `SIGTERM`/`SIGINT` → exit 0),
+  and database loss → 500 without leaks.
+- Not asserted (contract §8): unknown routes, other methods, message wording, header order.
+
+A failing conformance test is a contract violation in one implementation (fix the implementation),
+or an ambiguity in the contract (fix the contract, record why).
+
 ## 8. What coverage and the race detector do NOT prove
 
 - **Coverage** measures which lines executed, not whether anything was asserted. A test that calls
@@ -244,6 +277,12 @@ go test -race ./...
 go test -race -count=1 -tags=integration ./...  # the integration suite under the race detector
 go vet ./... && golangci-lint run ./...         # .golangci.yml lints integration-tagged files too
 go test -count=1 -tags=integration -coverpkg=./internal/... -coverprofile=cover.out ./... && go tool cover -func=cover.out
+
+# Conformance (Docker; Node target needs `npm ci` in node/, Go target needs the Go toolchain)
+cd conformance && npm ci
+npm run conformance:node
+npm run conformance:go
+npm run typecheck
 ```
 
 CI (GitHub Actions) runs all of the above; `ubuntu-latest` runners ship with Docker, which

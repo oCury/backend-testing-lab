@@ -45,6 +45,12 @@ integration tests run the **same** migrations (no schema built only inside test 
   `Rollback()` then `Migrate()` works on a dedicated container.
 - Same files, same tool, same tracking table for both stacks. The fallback (tiny runners) was **not** needed.
 
+## Use in the conformance suite (M6b, 2026-12-05)
+
+- `conformance/` has its own `dbmate@2.38.2` dev dependency and runs the binary exactly like `npm run db:migrate`
+  (`--migrations-dir ../db/migrations --no-dump-schema migrate`, `?sslmode=disable`) against its container before starting
+  either server. Neither server migrates on startup, so both are tested against the schema an operator would create.
+
 ## Alternatives considered
 
 | Option | Verdict |

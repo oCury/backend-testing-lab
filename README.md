@@ -26,7 +26,8 @@ The domain is intentionally small. The project is about **correctness you can pr
 | M4 | Done (Node): cross-tenant negative tests, naive + barrier-coordinated concurrency tests, 8 mutation checks recorded. |
 | M5 | Done (Node): Fastify 5 HTTP API, zod validation, test-token auth, error catalogue, HTTP component tests (`app.inject()`), E2E against PostgreSQL 16 (real listener, real migrations, real entry-point process). |
 | M6a | Done (Go): domain, application service, test doubles, repository contract suite on the fake and on PostgreSQL 16 (pgx/v5), shared migrations via dbmate's Go library, tenant isolation, naive + barrier-coordinated concurrency, 13 Go mutation checks, golangci-lint. |
-| M6b–M8 | Not started (Go HTTP server + `conformance/`, CI, k6). See [roadmap](docs/roadmap.md). |
+| M6b | Done (Go + both): `net/http` server (`cmd/api`, `internal/httpapi`, `internal/server`) with the same configuration as Node, HTTP component tests (`httptest.NewRecorder`), E2E against PostgreSQL 16 (in-process and the built binary), and the shared black-box `conformance/` suite: 107 tests green against **both** servers. |
+| M7–M8 | Not started (CI, k6). See [roadmap](docs/roadmap.md). |
 
 ## Documentation (reading order)
 
@@ -96,13 +97,29 @@ go test -race -count=1 -tags=integration ./...
 go test -count=1 -tags=integration -coverpkg=./internal/... -coverprofile=cover.out ./... && go tool cover -func=cover.out
 ```
 
-The Go HTTP server (`cmd/api`) arrives in M6b; it will read the same environment variables as the Node server.
+`-tags=integration` also runs the Go E2E suite (`internal/server`): the composed server behind
+`httptest.NewServer`, and the binary built from `./cmd/api` as a child process.
 
-## Running the API (Node.js)
+## Conformance (both servers, one contract)
+
+`conformance/` is a black-box suite (TypeScript + Vitest, its own lockfile) that starts a PostgreSQL 16
+container, applies `db/migrations` with dbmate, starts the chosen server **process** in test mode and
+asserts [the behavioral contract](docs/behavioral-contract.md) over real HTTP
+([testing-strategy §7.1](docs/testing-strategy.md)). Docker required.
+
+```bash
+(cd node && npm ci)          # the Node target runs node/src/http/main.ts
+cd conformance
+npm ci
+npm run conformance:node     # TARGET=node
+npm run conformance:go       # TARGET=go: builds ./cmd/api first
+```
+
+## Running the API (Node.js or Go)
 
 `npm start` runs `src/http/main.ts` directly (Node 26 strips the TypeScript types; there is no build
-step). Configuration comes from environment variables, the same names the Go server will read
-([behavioral-contract §1.1](docs/behavioral-contract.md)):
+step). The Go server is a binary: `cd go && go build -o bin/api ./cmd/api && ./bin/api`. Both read the
+same environment variables with the same rules ([behavioral-contract §1.1](docs/behavioral-contract.md)):
 
 | Variable | Required | Meaning |
 |---|---|---|
@@ -124,7 +141,7 @@ npm run db:migrate
 
 APP_ENV=test PORT=3000 FIXED_NOW=2030-01-15T13:00:00Z \
 TEST_AUTH_TOKENS='{"token-a":"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa","token-b":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"}' \
-npm start
+npm start                    # or, from go/: ./bin/api (same variables)
 ```
 
 Example requests (tenant A's token):

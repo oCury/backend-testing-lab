@@ -68,6 +68,20 @@ on the behavior), not because of a typo, missing import, or compile error. A com
 | 2026-12-05 | Go PG adapter: `FindByID` treats every error as "not found" | `TestRepository_ReportsDatabaseFailuresAsErrorsNotAsDomainAnswers` (`FindByID = (found false, err <nil>), want an error`) | Yes, `cmp` identical |
 | 2026-12-05 | Go domain: `InvalidStateTransitionError.Error()` returns a fixed text | `TestAppointment_CancelRefusesACompletedAppointment` (`Error() = "invalid state transition", want it to name both statuses`) | Yes, `ok …/internal/domain` |
 | 2026-12-05 | Go dependency rule: `internal/domain/slot_grid.go` imports `net/http` | `golangci-lint run ./...` → `import 'net/http' is not allowed from list 'domain': the domain knows nothing about HTTP (depguard)` | Yes, `0 issues.` |
+| 2026-12-05 | Go HTTP: `parseUUID` without `strings.ToLower` (→ `strings.Clone`) | `TestPathIDs_AcceptsUpperCaseUUIDs` (`status = 404 …`) + `TestCreate_NormalizesOffsetsAndUpperCaseUUIDs` ×3 (`DoctorID:ABCDEF01-…`) + `TestLoadConfig_ReadsACompleteTestModeEnvironment` (upper-case tenant kept) | Yes, `cmp` identical |
+| 2026-12-05 | Go HTTP: fraction padded on the left (`.5` read as 5 ms) | **Survived** `TestCreate_ReadsAFractionAsADecimalFraction` (5 ms is also off the grid, as in Node); killed by `TestParseRFC3339_ReadsFractionsAsDecimalFractionsAndAppliesTheOffset` (`= 2030-01-15 14:00:00.005 +0000 UTC, true; want … 14:00:00.5`) | Yes, `cmp` identical |
+| 2026-12-05 | Go HTTP: `json.Valid` check disabled (`if false && …`) | `TestCreate_RejectsBodiesThatAreNotJSONAsMalformed` (invalid JSON, two JSON documents, whitespace only: `error = {Code:VALIDATION_FAILED …}, want code MALFORMED_REQUEST`) | Yes, `cmp` identical |
+| 2026-12-05 | Go HTTP: Bearer scheme case-sensitive (`^Bearer `) | `TestAuthentication_AcceptsTheBearerSchemeInAnyCase/bearer` + `/BEARER` (`status = 401, want 201`) | Yes, `cmp` identical |
+| 2026-12-05 | Go HTTP: extra body fields allowed (`len(object) < 3`) | `TestCreate_RejectsBodiesThatBreakTheSchemaAsValidationFailed/an_unknown_field` + `/tenant_id_in_the_body` (`status = 201, want 400`) | Yes, `cmp` identical |
+| 2026-12-05 | Go HTTP: `recoverPanics` not installed | `TestUnexpectedErrors_APanicIs500AndIsLogged` (`panic: index out of range [3] with length 3 [recovered, repanicked]`, package `FAIL`) | Yes, `cmp` identical |
+| 2026-12-05 | Go HTTP: `BodyLimitBytes = 1<<20 - 1` | `TestCreate_AcceptsJSONMediaTypeVariantsAndABodyOfExactly1MiB/exactly_1_MiB` (`status = 400, want 201`) | Yes, `cmp` identical |
+| 2026-12-05 | Go composition root: system clock always (FIXED_NOW ignored) | E2E `TestE2E_ErrorCatalogue/scheduled_at_equal_to_FIXED_NOW` (`response = 201 …`) + `conformance:go` 3 failed (`Tests  3 failed \| 104 passed (107)`) | Yes, `cmp` identical |
+| 2026-12-05 | Go DTO: timestamp layout without `.000` | `TestCreate_Returns201…` + `TestGetByID_…` (unit) + `conformance:go` 8 failed (`Tests  8 failed \| 99 passed (107)`) | Yes, `cmp` identical |
+| 2026-12-05 | Go notifier: message `"… requested"` (without the email stand-in text) | `TestLoggingNotifier_LogsOneLinePerRequestWithTheAppointmentsIDs` ×2 + `conformance:go` 6 failed (every notification assertion times out: `Tests  6 failed \| 101 passed (107)`) | Yes, `cmp` identical |
+| 2026-12-05 | Go service: a cancellation notice also for `CancelOutcomeAlreadyCancelled` | `conformance:go`: `cancel … again → 200 cancelled, no second notice (idempotent)` + `10 concurrent cancels … exactly one cancellation notice` (`Tests  2 failed \| 105 passed (107)`) | Yes, `cmp` identical |
+| 2026-12-05 | Go HTTP: path id not validated (`r.PathValue("id"), true`) | `conformance:go` 5 failed: malformed path ids → `expected { status: 500, … } to deeply equal { status: 400, … }` (PostgreSQL 22P02 surfaces as 500) + the database-failure test | Yes, `cmp` identical |
+| 2026-12-05 | Node HTTP: `BEARER_PATTERN` without the `i` flag | `conformance:node`: `accepts the Bearer scheme in lower case → 201` (`Tests  1 failed \| 106 passed (107)`) | Yes, `cmp` identical |
+| 2026-12-05 | Go dependency rule: `internal/httpapi/dto.go` imports `github.com/jackc/pgx/v5` | `golangci-lint run ./...` → `import 'github.com/jackc/pgx/v5' is not allowed from list 'httpapi': … (depguard)` | Yes, `0 issues.` |
 
 ## Entries
 
@@ -1106,3 +1120,150 @@ assertion is Go-specific: it keeps `[]`, not `null`, in the future JSON response
   (27/27), application 100% (27/27), postgres 93.0% (40/43). Uncovered: a scan error inside `pgx.CollectRows`, a failure of
   the explaining read after a cancel that matched no row, and the unreachable `default` of `outcomeWithoutTransition`
   (statuses only move forward). Test helpers: `apptest` 91.0%, `pgtest` 78.4%.
+
+## M6b – Go HTTP layer, composition root, E2E, and the shared `conformance/` suite
+
+All Go commands ran from `go/` (Go 1.27.4), the conformance commands from `conformance/` (Node 26, Vitest 5.1.2). Raw outputs
+are numbered `001`–`070` in the run's scratchpad (`tdd/m6b/`). `H` = `go test ./internal/httpapi/`. Component tests use
+`httptest.NewRecorder` over the in-memory fake, `apptest.FixedClock` (2030-01-15T13:00Z) and the recording doubles; E2E tests
+(`internal/server`, `//go:build integration`) use the real composition root behind `httptest.NewServer` and a Testcontainers
+PostgreSQL 16 with the real migrations. A compile error is a pre-RED; a stub with the final signature gave each behavioral RED.
+
+### HTTP – `POST /appointments` creates: 201, success envelope, snake_case, `.sssZ` (BR1 at the boundary)
+
+- **RED** `H -run TestCreate_Returns201` → `status = 404, want 201; body 404 page not found` (no route): the right failure.
+- **GREEN** route + envelope + DTO with `timestampLayout = "2006-01-02T15:04:05.000Z07:00"` (minimal: errors ignored) → `ok`.
+
+### ADR-0003 – Unresolvable identity → 401 `UNAUTHENTICATED` on every endpoint, before the body; scheme case-insensitive
+
+- **RED** 8 header shapes × 5 endpoints: `status = 201, want 401` on create, `status = 404, want 401` on the other routes (not
+  registered yet, so partly a routing RED; honest note).
+- **GREEN** `authenticated` wrapper on every route, `bearerPattern = ^(?i:Bearer) (\S+)$`, `StaticTokenAuth` over a cloned map.
+  The case-insensitive scheme test was moved from the list route to create so that it did not need an unwritten route. `H` → `ok`.
+
+### HTTP – `GET /appointments/{id}` (any status) and BR7 byte-identical 404s
+
+- **RED** `status = 501, want 200` ×3 and `status = 501, want 404` → **GREEN** route + the error table's first row
+  (`ErrAppointmentNotFound` → 404). The generic 500 fallback was written in this step ahead of its own test (slip; its test below).
+
+### HTTP – `GET /doctors/{id}/appointments` (tenant + doctor + `scheduled` only, ascending; `[]` when none)
+
+- **RED** `status = 501, want 200` and `body = , want {"success":true,"data":[],"error":null}` → **GREEN** route with a
+  non-nil `make([]appointmentDTO, 0, n)` so the empty list encodes as `[]`.
+
+### BR5 / D2 (HTTP) – cancel: 200, idempotent repeat, one notice; completed → 409; other tenant → identical 404; body ignored
+
+- **RED** `Content-Type = "", want application/json` (501 stub), `status = 501, want 409`, `status = 501, want 404`, 4× body
+  variants `status = 501 … want 200 cancelled` → **GREEN** route + `ErrInvalidStateTransition` → 409 row. The handler never reads
+  the cancel body.
+
+### ADR-0010 – Domain errors through one table; a rejected create requests no confirmation
+
+- **RED** equal to now / past / off-grid / past+off-grid: `status = 201, want 400`; occupied slot: `status = 201, want 409`.
+  BR4 (another tenant books the same slot) passed first run (characterization).
+- **GREEN** create maps errors; table rows for `ErrScheduledAtNotInFuture`, `ErrScheduledAtNotAligned`, `ErrSlotUnavailable`.
+
+### ADR-0010 – Unexpected errors → 500 `INTERNAL_ERROR`, generic message, details only in the log; panics too
+
+- **RED** `log entries = [], want exactly one unexpected-error entry` ×4 (the 500 itself already came from the earlier fallback).
+  BR9 at the HTTP layer (notifier fails → 201, logged) passed first run: the service already does it (characterization).
+- **GREEN** `api.fail`: `mapError` returns `known=false` → `Logger.ErrorContext("unexpected error while handling a request",
+  "method", …, "url", …, "error", err)`.
+- **Panic RED** (`panickingRepository`): `panic: index out of range [3] with length 3 [recovered, repanicked]` → **GREEN**
+  `recoverPanics` middleware (re-panics `http.ErrAbortHandler`) → 500 in the envelope + one log entry.
+
+### Contract §5 – Bodies that are not one JSON document → 400 `MALFORMED_REQUEST`
+
+- **RED** 9 cases: e.g. `text/plain` / no Content-Type / `application/jsonx` / 1 MiB + 1 / two JSON documents →
+  `status = 201, want 400`; no body / whitespace / invalid JSON → `error = {Code:SCHEDULED_AT_NOT_IN_FUTURE …}, want code
+  MALFORMED_REQUEST`. The accepted variants (charset, upper-case media type, exactly 1 MiB) passed first run (lenient code).
+- **GREEN** `readJSONBody`: media type before `;` compared with `EqualFold` (like Node, not `mime.ParseMediaType`, which also
+  rejects malformed parameters), `http.MaxBytesReader(…, 1<<20)`, empty → malformed, `json.Valid` (rejects trailing data).
+
+### Contract §2 / §5 – Schema validation → 400 `VALIDATION_FAILED`, before the domain rules; strict RFC 3339; lower-case UUIDs
+
+- **RED** 16 schema cases (array, null, `{}`, missing field, `tenant_id`, unknown field, `DOCTOR_ID`, null/number values, bad
+  UUID forms, invalid id + past instant) and 12 timestamp shapes (`2030-01-15t14:00:00z`, Feb 30, hour 24, leap second, 4 fraction
+  digits, `+24:00`, `+0100`, `.Z`, leading space …): `status = 201, want 400` or `error = {Code:SCHEDULED_AT_NOT_IN_FUTURE …},
+  want code VALIDATION_FAILED` (28 subtests failed).
+- **Wrong test (honest):** the upper-case UUID test first used `Doctor1`, which is all digits, so `ToUpper` changed nothing and it
+  passed. Fixed with a hex id; then RED `DoctorID:ABCDEF01-2345-4678-89AB-CDEF01234567` ×3.
+- **GREEN** `validateCreate`: decode into `map[string]json.RawMessage`, exactly the three keys (`encoding/json` struct decoding
+  matches field names case-insensitively, so `DisallowUnknownFields` alone would accept `DOCTOR_ID`), each value a non-null
+  string; `parseUUID` (8-4-4-4-12 regex, lower-cased); `ParseRFC3339` (the contract regex first, then `time.Date` round-trip for
+  the calendar). Offsets and `.5` = 500 ms passed first run with `time.Parse` already (characterization).
+- **`ParseRFC3339` unit tests** passed first run (characterization); the fraction mutation below proves they can fail.
+
+### Contract §5 – Malformed path ids → 400 `VALIDATION_FAILED` (never reaching PostgreSQL's 22P02); upper-case path ids accepted
+
+- **RED** 15 subtests (5 ids × 3 routes over a `FailingRepository`): `status = 500, want 400`; upper-case path id:
+  `status = 404 … want 200` → **GREEN** `pathID` helper used by the three routes.
+
+### Configuration – `httpapi.LoadConfig` (same names and rules as Node's `loadConfig`)
+
+- **RED** stub returning `Config{}`: 22 config errors missing (`error = <nil>, want a *ConfigError naming …`) plus both
+  happy-path tests → **GREEN** `LoadConfig(lookup)`: APP_ENV required, PORT `^\d+$` ≤ 65535 (default 3000), DATABASE_URL
+  `^postgres(ql)?://`, `testOnly` refusal outside `APP_ENV=test`, FIXED_NOW via `ParseRFC3339`, TEST_AUTH_TOKENS JSON object
+  (rejects `null`, arrays, non-UUID tenants, empty or whitespace tokens; lower-cases tenants). No value is ever echoed.
+
+### Infrastructure – `clock.System` / `clock.Fixed`, `notify.LoggingNotifier` (email stand-in)
+
+- **RED** `Now() = 0001-01-01 …; want 2030-01-15 13:00:00 +0000 UTC twice`, `log output "" is not one JSON line` ×2 →
+  **GREEN**. The notifier logs `"<kind> requested (email stand-in: logged, not sent)"` with `notification`, `appointmentId`,
+  `tenantId`, `doctorId`, `patientId`, `scheduledAt`: the same message and keys as Node, which the conformance suite relies on.
+
+### Composition root and process – `server.Run`, `server.Compose`, `cmd/api`
+
+- **Config refusal RED** `Run() = 0, stderr "", stdout ""; want 1, one line naming FIXED_NOW` (×3) → **GREEN** one
+  `configuration error: …` line on stderr, exit 1.
+- **E2E workflow pre-RED** `Compose: not implemented` (stub) → **GREEN** `Compose` (pgxpool with a 5 s connect timeout, pgx
+  repository, `clock.Fixed` when FIXED_NOW is set, `LoggingNotifier` unless overridden, `StaticTokenAuth`) → `ok`.
+- **Serving RED** `the server exited without logging "server listening"` (in-process `Run`) and `exit 0, stderr "" … want 1`
+  for the built binary (empty `main`) → **GREEN** `serve`: listen on `0.0.0.0:PORT`, log `server listening` with the real port,
+  `http.Server.Shutdown` (30 s bound) when the context ends, pool closed after, `server stopped`; `cmd/api` wires
+  `signal.NotifyContext(SIGTERM, SIGINT)`. `-v` → all 13 `internal/server` tests `PASS`.
+- **Slip (honest):** `NewJSONLogger` (lower-case levels via `ReplaceAttr`) was written in the Compose step ahead of its test;
+  its test passed first run.
+
+### E2E (`internal/server`, integration tag) – mirrors the Node E2E list
+
+- Workflow; error catalogue (16 cases, rows byte-identical before/after); `SLOT_UNAVAILABLE` without database details; tenant
+  isolation ×3 (byte-identical 404s, empty list for B, BR4); 10 concurrent POSTs → one 201, nine 409, one row, one confirmation;
+  database loss → 500 without leaks, two logged errors with their urls, still serving; in-process `Run` (serves, logs the email
+  stand-in, exits 0); the built binary refuses to start (FIXED_NOW, TEST_AUTH_TOKENS) and exits 0 on SIGTERM.
+- All except the workflow and the process tests passed on their first run (the behavior came from the component-tested layers):
+  characterization, with REDs from the system-clock mutation and the conformance mutations.
+- **Fix during the run:** the concurrency test first called `t.Fatalf` from goroutines through the HTTP helper; it now uses
+  `callURL` (returns an error) and joins the errors on the test goroutine.
+
+### Conformance suite (`conformance/`, TypeScript + Vitest, black-box over HTTP)
+
+- **Design:** `globalSetup` starts one `postgres:16-alpine` container, applies `db/migrations` with the npm `dbmate` binary
+  (`?sslmode=disable`) and prepares the target: `TARGET=node` runs `node node/src/http/main.ts`, `TARGET=go` builds
+  `go build -o <tmp>/api ./cmd/api`. Each test file spawns its own server process (`APP_ENV=test`, `PORT=0`, `FIXED_NOW`,
+  `TEST_AUTH_TOKENS`, `DATABASE_URL`, plus `PATH` only), reads the port from the `server listening` line, and TRUNCATEs between
+  tests. Notifications are observed black-box through the email stand-in's log lines; `flushLogs()` books a sentinel appointment
+  and waits for its confirmation line, so "no second notice" is deterministic (stdout is one ordered stream).
+- **First runs:** endpoints `Tests  1 failed | 11 passed (12)` on Node: a wrong test (`2030-01-15T14:00:00+05:30` is 08:30Z,
+  before FIXED_NOW, so it was rejected); fixed to `20:00+05:30`. Then every file passed on **both** servers on its first run
+  (`68 passed` error catalogue, `14 passed` cancel/isolation/concurrency, `9 passed` process/database failure). An ad-hoc probe of
+  JSON edge cases (`__proto__` key, duplicate keys, an escaped key name, a BOM, `application/json, text/plain`) also gave identical
+  status codes on both; the contract-defined ones (`__proto__` → unknown field, two media types → not `application/json`) were
+  added to the catalogue. **No Node/Go divergence was found**; the suite's power comes from the mutation rows above (4 Go
+  mutations and 1 Node mutation each turned it red).
+- **Gate:** `npm ci` → `added 225 packages`; `npm run conformance:node` → `Test Files  7 passed (7)` · `Tests  107 passed (107)`;
+  `npm run conformance:go` → `Test Files  7 passed (7)` · `Tests  107 passed (107)`.
+
+### M6b gate
+
+- `go vet ./... && go vet -tags=integration ./... && golangci-lint run ./...` → `0 issues.` (exit 0). A new depguard list
+  `httpapi` forbids `database/sql`, pgx and `internal/infrastructure` in the HTTP layer (proven by the mutation row above).
+- `go test ./...` → 9 packages `ok` (`cmd/api [no test files]`); `go test -count=1 -tags=integration ./...` → `ok …/postgres 3.518s`,
+  `ok …/server 4.416s`; `go test -race -count=1 ./...` → all `ok`; `go test -race -count=1 -tags=integration ./...` →
+  `ok …/postgres 4.550s`, `ok …/server 5.116s`, no `DATA RACE`.
+- Test count (`go test -count=1 -json`, test functions + subtests): unit `237 pass`; unit + integration `303 pass`; 0 fail.
+- Coverage (`-coverpkg=./internal/...`, blocks deduplicated across test binaries): production code **95.4% (353/370)**: domain,
+  application, clock, notify 100%; httpapi **98.6% (204/207)**; postgres 93.0% (40/43); server **80.7% (46/57)**. Uncovered:
+  the `json.Marshal` failure branch of `writeJSON`, the `http.ErrAbortHandler` re-panic, `Compose`/listen/serve/shutdown error
+  returns, and the `clock.System` branch of the composition root (the process tests run it in a child process, which `-cover`
+  does not see; `cmd/api/main.go` likewise). Test helpers: apptest 91.0%, pgtest 78.4%.

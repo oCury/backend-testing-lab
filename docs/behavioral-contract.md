@@ -35,8 +35,14 @@ Startup rules:
 - Any invalid value → the same, naming the variable. Error text never echoes `DATABASE_URL` (it may hold a password).
 - Outside test mode no other authentication adapter exists yet, so every request is `401` (fail closed, ADR-0003).
 - `SIGTERM` / `SIGINT`: stop accepting connections, finish in-flight requests, close the pool, exit `0`.
-- Logs are JSON lines on stdout. The email stand-in logs `confirmation requested …` /
-  `cancellation_notice requested …` with the appointment's IDs; nothing is sent.
+- Logs are JSON lines on stdout with at least `level` (lower case: `info`, `error`) and `msg`. Lines the
+  conformance suite reads, identical on both servers:
+  - `{"msg": "server listening", "port": <the real port>, …}` once listening (with `PORT=0`, the ephemeral port);
+    `{"msg": "server stopped", …}` after a graceful shutdown.
+  - The email stand-in (nothing is sent): `{"level": "info", "msg": "confirmation requested (email stand-in: logged, not sent)",
+    "notification": "confirmation", "appointmentId": …, "tenantId": …, "doctorId": …, "patientId": …, "scheduledAt": …}`, and
+    the same with `cancellation_notice`. Exactly one line per notification request.
+  - An unexpected error: `{"level": "error", "msg": "unexpected error while handling a request", "method": …, "url": …, "error": …}`.
 - Migrations are **not** run by the server: `npm run db:migrate` (dbmate, `db/migrations`) runs them separately.
 
 ## 2. Data representation

@@ -39,7 +39,7 @@ Dependencies point **inward only**. The domain knows nothing about the outside w
 dependency inversion: the high-level policy does not depend on the low-level detail; both depend on
 the abstraction, and the abstraction is owned by the policy.
 
-**Composition root:** one place (`src/http/server.ts` / `cmd/api/main.go`) wires concrete adapters
+**Composition root:** one place (`src/http/server.ts` / `go/internal/server/server.go`, started by `cmd/api/main.go`) wires concrete adapters
 into the service. Tests build their own composition with fakes. Nothing calls `new
 PostgresRepository()` inside the service.
 
@@ -207,15 +207,21 @@ backend-testing-lab/
     tests/integration/support/  # Testcontainers PostgreSQL 16 lifecycle + dbmate runner
     package.json  package-lock.json  tsconfig.json  vitest.config.ts  eslint.config.js  .nvmrc
   go/
-    cmd/api/                  # composition root (M6b)
+    cmd/api/                  # main: signal.NotifyContext(SIGTERM, SIGINT) → server.Run (env: behavioral-contract §1.1)
     internal/domain/          # Appointment value, statuses, transitions, slot grid, errors (no project or I/O imports)
     internal/application/     # ports, AppointmentService
     internal/application/apptest/   # test doubles, fixtures, RunRepositoryContract (imported only by _test files)
     internal/infrastructure/postgres/         # pgx/v5 repository; *_integration_test.go behind //go:build integration
     internal/infrastructure/postgres/pgtest/  # (integration tag) Testcontainers PostgreSQL 16 lifecycle + dbmate Go library
-    internal/httpapi/         # net/http layer (M6b)
+    internal/httpapi/         # net/http layer: ServeMux routes, auth, body + schema validation, RFC 3339 parser,
+                              #   error table, envelope, DTO, LoadConfig
+    internal/server/          # composition root (Compose), process lifecycle (Run), JSON slog logger;
+                              #   E2E tests behind //go:build integration
+    internal/infrastructure/clock/   # System and Fixed clocks (FIXED_NOW)
+    internal/infrastructure/notify/  # LoggingNotifier: the email stand-in
     go.mod  go.sum  .golangci.yml   # golangci-lint: depguard enforces the dependency rule
-  conformance/                # black-box HTTP suite run against both servers (ADR-0001, M6)
+  conformance/                # black-box HTTP suite run against both servers (ADR-0001, M6b): own package.json,
+                              #   support/ (container + dbmate, server process, fetch client), tests/; TARGET=node|go
   perf/                       # k6 scripts (M8)
   docs/
   .github/workflows/
@@ -230,7 +236,7 @@ package is named `httpapi` to avoid shadowing the standard library's `net/http` 
 | Concern | Node.js (TypeScript) | Go |
 |---|---|---|
 | HTTP | Fastify (`app.inject()` for in-process tests) | `net/http`, Go 1.22+ `ServeMux` patterns (`POST /appointments/{id}/cancel`) |
-| Validation | `zod` schemas at the HTTP boundary (`.strict()`) | `encoding/json` with `DisallowUnknownFields()` + explicit checks |
+| Validation | `zod` schemas at the HTTP boundary (`.strict()`) | `json.Valid` (rejects trailing data), then a `map[string]json.RawMessage` with exactly the three keys and string values + explicit checks. `DisallowUnknownFields()` alone is not enough: struct decoding matches field names case-insensitively (`DOCTOR_ID` would pass) |
 | DB driver | `pg` (`Pool`) | `pgx/v5` (`pgxpool`) |
 | Unique violation | `err.code === '23505' && err.constraint === 'unique_active_appointment'` | `errors.As(err, &pgErr)`, `pgErr.Code == "23505"`, `pgErr.ConstraintName` |
 | Domain errors | classes extending `Error`, checked with `instanceof` | sentinel/typed errors, checked with `errors.Is` / `errors.As` |
