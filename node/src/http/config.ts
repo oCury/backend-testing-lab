@@ -9,6 +9,11 @@ export const DEFAULT_PORT = 3000;
 const MAX_PORT = 65_535;
 const PORT_PATTERN = /^\d+$/;
 const POSTGRES_URL_PATTERN = /^postgres(ql)?:\/\//;
+const MIN_DATABASE_PORT = 1;
+// libpq's sslmode values: the ones both drivers (node-postgres, pgx) understand.
+const SSL_MODES: ReadonlySet<string> = new Set(['disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full']);
+const INVALID_DATABASE_URL =
+  'DATABASE_URL is required and must be a postgres:// or postgresql:// URL (port 1-65535, sslmode one of disable, allow, prefer, require, verify-ca, verify-full)';
 
 export interface AppConfig {
   readonly appEnv: string;
@@ -66,11 +71,37 @@ function parsePort(raw: string | undefined): number {
   return port;
 }
 
+// The checks a driver would otherwise only make at the first query (the pool connects lazily): the
+// server refuses to start instead of listening with a pool that can never connect.
 function parseDatabaseUrl(raw: string | undefined): string {
   if (raw === undefined || !POSTGRES_URL_PATTERN.test(raw)) {
-    throw new ConfigError('DATABASE_URL is required and must be a postgres:// or postgresql:// URL');
+    throw new ConfigError(INVALID_DATABASE_URL);
+  }
+  const url = parseUrl(raw);
+  if (!hasValidDatabasePort(url) || !hasValidSslMode(url)) {
+    throw new ConfigError(INVALID_DATABASE_URL);
   }
   return raw;
+}
+
+// Absent, or exactly one libpq value (a repeated sslmode is ambiguous between drivers).
+function hasValidSslMode(url: URL): boolean {
+  const modes = url.searchParams.getAll('sslmode');
+  return modes.length === 0 || (modes.length === 1 && SSL_MODES.has(modes[0] ?? ''));
+}
+
+function parseUrl(raw: string): URL {
+  try {
+    return new URL(raw);
+  } catch {
+    // The parser's message would quote the URL, password included: never rethrow it.
+    throw new ConfigError(INVALID_DATABASE_URL);
+  }
+}
+
+// URL already rejects a non-numeric port or one above 65535; an empty port means the default (5432).
+function hasValidDatabasePort(url: URL): boolean {
+  return url.port === '' || Number(url.port) >= MIN_DATABASE_PORT;
 }
 
 function parseFixedNow(raw: string): Date {

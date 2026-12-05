@@ -43,4 +43,22 @@ describe('authentication (behavioral-contract §1, ADR-0003)', () => {
     });
     expect(await repository.listScheduledForDoctor(TENANT_A, DOCTOR_1)).toEqual([]);
   });
+
+  // §1: the scheme is compared case-insensitively (RFC 9110 §11.1); the token itself is not.
+  it.each(['bearer', 'BEARER', 'BeArEr'])('accepts the scheme spelled %j and books for the token\'s tenant', async (scheme) => {
+    const { app, repository } = makeHttpHarness();
+
+    const response = await app.inject({ method: 'POST', url: '/appointments', headers: { authorization: `${scheme} ${TOKEN_A}` }, payload: VALID_BODY });
+
+    expect(response.statusCode).toBe(201);
+    expect(await repository.listScheduledForDoctor(TENANT_A, DOCTOR_1)).toHaveLength(1);
+  });
+
+  it('compares the token case-sensitively: an upper-cased token is unknown → 401', async () => {
+    const { app } = makeHttpHarness();
+
+    const response = await app.inject({ method: 'POST', url: '/appointments', headers: { authorization: `Bearer ${TOKEN_A.toUpperCase()}` }, payload: VALID_BODY });
+
+    expect(response.statusCode).toBe(401);
+  });
 });

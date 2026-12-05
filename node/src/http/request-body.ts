@@ -31,6 +31,22 @@ export function registerBodyParser(app: FastifyInstance): void {
   });
 }
 
+// For a route that ignores its body (cancel, behavioral-contract §4.4): the body is drained unread,
+// like the Go handler that never reads it, so neither the 1 MiB limit nor any buffering applies.
+// A read error of a body nobody reads (e.g. the client aborts) cannot change the response.
+export function registerBodyDiscarder(app: FastifyInstance): void {
+  app.removeAllContentTypeParsers();
+  app.addContentTypeParser('*', (_request, payload, done) => {
+    payload.on('error', ignoreUnreadBodyError);
+    payload.resume();
+    done(null, undefined);
+  });
+}
+
+function ignoreUnreadBodyError(): void {
+  // Intentionally empty: see registerBodyDiscarder.
+}
+
 export function requireJsonBody(body: unknown): unknown {
   if (body instanceof JsonBody) {
     return body.value;

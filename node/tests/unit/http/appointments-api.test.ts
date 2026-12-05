@@ -5,6 +5,8 @@ import { AUTH_A, AUTH_B, makeHttpHarness } from '../../support/http-harness.ts';
 import { RecordingNotifier } from '../../support/recording-notifier.ts';
 
 const UNKNOWN_ID = '99999999-9999-4999-8999-999999999999';
+// Over the POST /appointments body limit (1 MiB): the limit does not apply to the ignored cancel body.
+const OVER_ONE_MIB = 1_048_576 + 100_000;
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -211,6 +213,8 @@ describe('POST /appointments/:id/cancel ignores its request body (behavioral-con
     ['an empty body declared as JSON', { 'content-type': 'application/json' }, ''],
     ['invalid JSON', { 'content-type': 'application/json' }, '{oops'],
     ['a text/plain body', { 'content-type': 'text/plain' }, 'please cancel'],
+    ['a text/plain body over 1 MiB', { 'content-type': 'text/plain' }, 'x'.repeat(OVER_ONE_MIB)],
+    ['a JSON body over 1 MiB', { 'content-type': 'application/json' }, `{"pad":"${'x'.repeat(OVER_ONE_MIB)}"}`],
   ])('with %s → 200 cancelled', async (_case, headers, payload) => {
     const { app, repository } = makeHttpHarness();
     const scheduled = storedAppointment();

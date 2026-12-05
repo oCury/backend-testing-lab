@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { expectSuccess, LOWER_CASE_UUID, OUTPUT_TIMESTAMP } from '../support/assertions.ts';
+import { expectSuccess, LOWER_CASE_UUID_V4, OUTPUT_TIMESTAMP } from '../support/assertions.ts';
 import { insertCompleted, rowsOfTenant } from '../support/database.ts';
 import { booking, DOCTOR_1, DOCTOR_2, PATIENT_1, TENANT_A, TOKEN_A } from '../support/fixtures.ts';
 import { type AppointmentData, call, dataOf } from '../support/http.ts';
@@ -13,12 +13,12 @@ describe('conformance: endpoints (contract §4) and data representation (§2)', 
   const api = (method: string, path: string, json?: unknown) => call(ctx().baseUrl, method, path, { token: TOKEN_A, ...(json === undefined ? {} : { json }) });
   const book = async (scheduledAt: string, doctorId = DOCTOR_1): Promise<AppointmentData> => dataOf(await api('POST', '/appointments', booking(scheduledAt, doctorId)));
 
-  it('POST /appointments → 201 with a server-generated lower-case id, snake_case fields, status scheduled, no tenant_id (BR1)', async () => {
+  it('POST /appointments → 201 with a server-generated lower-case v4 id, snake_case fields, status scheduled, no tenant_id (BR1)', async () => {
     const response = await api('POST', '/appointments', booking('2030-01-15T14:00:00Z'));
 
     const data = dataOf(response);
     expectSuccess(response, 201, { id: data.id, doctor_id: DOCTOR_1, patient_id: PATIENT_1, scheduled_at: '2030-01-15T14:00:00.000Z', status: 'scheduled' });
-    expect(data.id).toMatch(LOWER_CASE_UUID);
+    expect(data.id).toMatch(LOWER_CASE_UUID_V4);
     expect(response.text).not.toContain('tenant_id');
     expect(await rowsOfTenant(ctx().pool, TENANT_A)).toEqual([{ id: data.id, status: 'scheduled' }]);
   });
@@ -28,6 +28,9 @@ describe('conformance: endpoints (contract §4) and data representation (§2)', 
     ['2030-01-15T09:15:00.000-05:00', '2030-01-15T14:15:00.000Z'],
     ['2030-01-15T14:30:00.0Z', '2030-01-15T14:30:00.000Z'],
     ['2030-01-15T14:45:00+00:00', '2030-01-15T14:45:00.000Z'],
+    // The last slot whose UTC instant still has a four-digit year (§2 timestamp rule 5).
+    ['9999-12-31T23:45:00Z', '9999-12-31T23:45:00.000Z'],
+    ['9999-12-31T22:45:00-01:00', '9999-12-31T23:45:00.000Z'],
     ['2030-01-16T14:14:00+23:59', '2030-01-15T14:15:00.000Z'],
   ])('normalizes scheduled_at %s to UTC with milliseconds: %s', async (input, output) => {
     const response = await api('POST', '/appointments', booking(input));

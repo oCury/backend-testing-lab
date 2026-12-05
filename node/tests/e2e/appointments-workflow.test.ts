@@ -72,4 +72,15 @@ describe('E2E: appointment workflow over HTTP', () => {
     expect(notified('confirmation')).toEqual([appointment.id, later.id, rebookedId]);
     expect(notified('cancellation_notice')).toEqual([appointment.id]);
   });
+
+  // §1 over a real socket: the Bearer scheme is case-insensitive, the tenant comes from the token.
+  it('accepts the Bearer scheme in lower case and stores the row under the token\'s tenant', async () => {
+    const response = await call(server().baseUrl, 'POST', '/appointments', {
+      headers: { authorization: `bearer ${TOKEN_A}` },
+      json: { doctor_id: DOCTOR_1, patient_id: PATIENT_1, scheduled_at: '2030-01-15T14:00:00Z' },
+    });
+
+    expect(response.status).toBe(201);
+    expect((await storedRows()).map((row) => row.tenant_id)).toEqual([TENANT_A]);
+  });
 });

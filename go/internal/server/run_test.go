@@ -41,6 +41,20 @@ func TestRun_RefusesToStartOnAConfigurationError(t *testing.T) {
 	}
 }
 
+// A URL that passes the shared checks but that pgx still cannot parse is the same configuration error:
+// one stderr line naming DATABASE_URL (never its value), exit code 1, never listening.
+func TestRun_RefusesToStartWhenTheDriverCannotParseTheDatabaseURL(t *testing.T) {
+	env := map[string]string{"APP_ENV": "production", "PORT": "0", "DATABASE_URL": "postgres://u:s3cret@db/x?connect_timeout=soon"}
+	var stdout, stderr bytes.Buffer
+
+	code := server.Run(context.Background(), lookupIn(env), &stdout, &stderr)
+
+	lines := strings.Split(strings.TrimSuffix(stderr.String(), "\n"), "\n")
+	if code != 1 || len(lines) != 1 || !strings.Contains(lines[0], "DATABASE_URL") || strings.Contains(stderr.String(), "s3cret") || stdout.Len() != 0 {
+		t.Fatalf("Run() = %d, stderr %q, stdout %q; want 1, one line naming DATABASE_URL, nothing on stdout", code, stderr.String(), stdout.String())
+	}
+}
+
 func withEnv(env map[string]string, name, value string) map[string]string {
 	copied := make(map[string]string, len(env)+1)
 	for key, existing := range env {

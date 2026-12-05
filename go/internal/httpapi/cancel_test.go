@@ -2,6 +2,7 @@ package httpapi_test
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/andrecury/backend-testing-lab/go/internal/application/apptest"
@@ -76,6 +77,9 @@ func TestCancel_AnswersAnotherTenantsIDByteForByteLikeAnUnknownID(t *testing.T) 
 	}
 }
 
+// overOneMiB is a body size beyond the 1 MiB limit of POST /appointments.
+const overOneMiB = 1<<20 + 100_000
+
 // Behavioral-contract §4.4: the cancel body is ignored, whatever it is.
 func TestCancel_IgnoresItsRequestBody(t *testing.T) {
 	bodies := map[string]call{
@@ -83,6 +87,8 @@ func TestCancel_IgnoresItsRequestBody(t *testing.T) {
 		"invalid JSON":      {body: "{not json", contentType: "application/json"},
 		"plain text":        {body: "hello", contentType: "text/plain"},
 		"unknown fields":    {json: map[string]any{"tenant_id": string(apptest.TenantB)}},
+		// Over the POST /appointments limit: the limit does not apply to a body nobody reads.
+		"plain text over 1 MiB": {body: strings.Repeat("x", overOneMiB), contentType: "text/plain"},
 	}
 	for name, body := range bodies {
 		t.Run(name, func(t *testing.T) {

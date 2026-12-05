@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"net/url"
 	"regexp"
 	"strconv"
 	"time"
@@ -15,7 +16,15 @@ const (
 	TestAppEnv  = "test"
 	DefaultPort = 3000
 	maxPort     = 65535
+	// minDatabasePort: a DATABASE_URL port must be 1–65535 (an omitted port means 5432).
+	minDatabasePort    = 1
+	invalidDatabaseURL = "DATABASE_URL is required and must be a postgres:// or postgresql:// URL (port 1-65535, sslmode one of disable, allow, prefer, require, verify-ca, verify-full)"
 )
+
+// sslModes are libpq's sslmode values: the ones both drivers (node-postgres, pgx) understand.
+var sslModes = map[string]bool{
+	"disable": true, "allow": true, "prefer": true, "require": true, "verify-ca": true, "verify-full": true,
+}
 
 var (
 	portPattern        = regexp.MustCompile(`^\d+$`)
@@ -43,6 +52,10 @@ type ConfigError struct {
 func (e *ConfigError) Error() string { return e.message }
 
 func configError(message string) *ConfigError { return &ConfigError{message: message} }
+
+// NewConfigError reports a configuration problem found after LoadConfig, e.g. by the database driver.
+// The message must name the variable and must not echo its value.
+func NewConfigError(message string) *ConfigError { return configError(message) }
 
 // LookupFunc reads one environment variable; os.LookupEnv is one. A variable counts as set when it is
 // present at all, even empty.
@@ -96,11 +109,35 @@ func parsePort(raw string, present bool) (int, error) {
 	return port, nil
 }
 
+// parseDatabaseURL makes the checks the driver would otherwise only make when the pool is created, so
+// the process refuses to start with the contract's configuration error. The URL is never echoed.
 func parseDatabaseURL(raw string, present bool) (string, error) {
 	if !present || !postgresURLPattern.MatchString(raw) {
-		return "", configError("DATABASE_URL is required and must be a postgres:// or postgresql:// URL")
+		return "", configError(invalidDatabaseURL)
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || !hasValidDatabasePort(parsed) || !hasValidSSLMode(parsed) {
+		return "", configError(invalidDatabaseURL)
 	}
 	return raw, nil
+}
+
+// hasValidDatabasePort: url.Parse already rejects a non-numeric port, not one outside 1–65535.
+func hasValidDatabasePort(parsed *url.URL) bool {
+	if parsed.Port() == "" {
+		return true
+	}
+	port, err := strconv.Atoi(parsed.Port())
+	return err == nil && port >= minDatabasePort && port <= maxPort
+}
+
+func hasValidSSLMode(parsed *url.URL) bool {
+	query, err := url.ParseQuery(parsed.RawQuery)
+	if err != nil {
+		return false
+	}
+	modes, present := query["sslmode"]
+	return !present || (len(modes) == 1 && sslModes[modes[0]])
 }
 
 func parseFixedNow(raw string) (*time.Time, error) {

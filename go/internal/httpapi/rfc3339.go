@@ -19,6 +19,9 @@ const (
 	fractionDigits = 3
 	secondsPerHour = 3600
 	secondsPerMin  = 60
+	// The output format `YYYY-…Z` has a four-digit year: the UTC instant must stay in these years (§2 rule 5).
+	minUTCYear = 0
+	maxUTCYear = 9999
 )
 
 // dateTimeFields are the numbers of a string that matched rfc3339Pattern.
@@ -43,7 +46,11 @@ func ParseRFC3339(text string) (time.Time, bool) {
 	if instant.Month() != time.Month(fields.month) || instant.Day() != fields.day {
 		return time.Time{}, false
 	}
-	return instant.UTC(), true
+	utc := instant.UTC()
+	if utc.Year() < minUTCYear || utc.Year() > maxUTCYear {
+		return time.Time{}, false
+	}
+	return utc, true
 }
 
 func matchDateTime(text string) (dateTimeFields, bool) {

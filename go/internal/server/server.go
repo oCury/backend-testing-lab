@@ -44,17 +44,25 @@ const (
 func Run(ctx context.Context, lookup httpapi.LookupFunc, stdout, stderr io.Writer) int {
 	config, err := httpapi.LoadConfig(lookup)
 	if err != nil {
-		// A configuration error is the operator's to fix: one plain line, no stack trace.
-		_, _ = fmt.Fprintf(stderr, "configuration error: %v\n", err)
-		return ExitFailure
+		return reportConfigError(stderr, err)
 	}
 	logger := NewJSONLogger(stdout)
 	if err := serve(ctx, config, logger); err != nil {
+		var configErr *httpapi.ConfigError
+		if errors.As(err, &configErr) {
+			return reportConfigError(stderr, configErr)
+		}
 		logger.Error("server failed", "error", err)
 		return ExitFailure
 	}
 	logger.Info("server stopped")
 	return ExitSuccess
+}
+
+// reportConfigError: a configuration error is the operator's to fix, one plain stderr line, no stack trace.
+func reportConfigError(stderr io.Writer, err error) int {
+	_, _ = fmt.Fprintf(stderr, "configuration error: %v\n", err)
+	return ExitFailure
 }
 
 func serve(ctx context.Context, config httpapi.Config, logger *slog.Logger) error {
@@ -139,12 +147,13 @@ func clockFor(config httpapi.Config) application.Clock {
 // connectTimeout bounds how long a request waits for a new connection; then it fails (→ 500) instead of hanging.
 const connectTimeout = 5 * time.Second
 
-var errDatabaseURL = errors.New("DATABASE_URL could not be parsed as a PostgreSQL connection string")
+// errDatabaseURL: what pgx rejects beyond LoadConfig's checks. Never echo the URL: it may hold a password.
+var errDatabaseURL = httpapi.NewConfigError("DATABASE_URL could not be parsed as a PostgreSQL connection string")
 
 func newPool(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	poolConfig, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
-		return nil, errDatabaseURL // never echo the URL: it may hold a password
+		return nil, errDatabaseURL
 	}
 	poolConfig.ConnConfig.ConnectTimeout = connectTimeout
 	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)

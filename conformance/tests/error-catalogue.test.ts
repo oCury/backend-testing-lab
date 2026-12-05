@@ -103,6 +103,7 @@ const MALFORMED_TIMESTAMPS = [
   '2030-01-15T14:00:00+0100', // offset without a colon
   ' 2030-01-15T14:00:00Z', // leading space
   '+002030-01-15T14:00:00Z', // expanded year
+  '9999-12-31T23:30:00-23:45', // on the grid, but its UTC instant is in year 10000 (§2 timestamp rule 5)
 ];
 
 describe('conformance: error catalogue (contract §5) and validation order', () => {

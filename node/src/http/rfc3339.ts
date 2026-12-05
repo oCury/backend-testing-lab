@@ -9,6 +9,9 @@ const MS_PER_MINUTE = 60_000;
 const MAX_HOUR = 23;
 const MAX_MINUTE = 59;
 const MAX_SECOND = 59;
+// The output format `YYYY-…Z` has a four-digit year: the UTC instant must stay in these years (§2 rule 5).
+const MIN_UTC_YEAR = 0;
+const MAX_UTC_YEAR = 9999;
 
 interface DateTimeFields {
   readonly year: number;
@@ -36,7 +39,13 @@ export function parseRfc3339(text: string): Date | null {
     return null;
   }
   const offsetMinutes = fields.offsetSign * (fields.offsetHour * 60 + fields.offsetMinute);
-  return new Date(local.getTime() - offsetMinutes * MS_PER_MINUTE);
+  const instant = new Date(local.getTime() - offsetMinutes * MS_PER_MINUTE);
+  return hasFourDigitUtcYear(instant) ? instant : null;
+}
+
+function hasFourDigitUtcYear(instant: Date): boolean {
+  const year = instant.getUTCFullYear();
+  return year >= MIN_UTC_YEAR && year <= MAX_UTC_YEAR;
 }
 
 function matchFields(text: string): DateTimeFields | null {

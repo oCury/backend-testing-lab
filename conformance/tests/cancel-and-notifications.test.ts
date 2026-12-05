@@ -6,6 +6,8 @@ import { type ApiRequest, type AppointmentData, call, dataOf } from '../support/
 import { flushLogs, notificationMessage, notificationsFor, useServer } from '../support/use-server.ts';
 
 const COMPLETED_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+// Beyond the 1 MiB limit of POST /appointments (§5), which does not apply to the ignored cancel body.
+const OVER_ONE_MIB = 1_048_576 + 100_000;
 
 // Contract §4.1 / §4.4 and §1.1: notifications are observed black-box through the email stand-in's log
 // lines; flushLogs() makes "no further line" a deterministic assertion.
@@ -55,6 +57,8 @@ describe('conformance: cancellation and notifications (contract §4.1, §4.4, BR
     ['invalid JSON', { rawBody: '{not json', headers: { 'content-type': 'application/json' } }],
     ['plain text', { rawBody: 'please cancel', headers: { 'content-type': 'text/plain' } }],
     ['unknown fields', { json: { tenant_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', status: 'completed' } }],
+    ['plain text over 1 MiB', { rawBody: 'x'.repeat(OVER_ONE_MIB), headers: { 'content-type': 'text/plain' } }],
+    ['JSON over 1 MiB', { rawBody: `{"pad":"${'x'.repeat(OVER_ONE_MIB)}"}`, headers: { 'content-type': 'application/json' } }],
   ])('cancel ignores its body (%s) → 200 cancelled', async (_name, request) => {
     const appointment = await book();
 

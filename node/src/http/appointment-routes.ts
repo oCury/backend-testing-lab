@@ -6,7 +6,7 @@ import type { AuthAdapter } from './auth.ts';
 import { success } from './envelope.ts';
 import { HttpProblem } from './http-errors.ts';
 import { HttpStatus } from './http-status.ts';
-import { requireJsonBody } from './request-body.ts';
+import { registerBodyDiscarder, requireJsonBody } from './request-body.ts';
 import { createAppointmentBody, idPathParams, validate } from './schemas.ts';
 
 declare module 'fastify' {
@@ -56,10 +56,15 @@ export function registerAppointmentRoutes(routes: FastifyInstance, { service, au
     return reply.code(HttpStatus.Ok).send(success(appointments.map(toAppointmentDto)));
   });
 
-  // The body is ignored: none, {}, or anything else (behavioral-contract §4.4).
-  routes.post('/appointments/:id/cancel', async (request, reply) => {
-    const { id } = validate(idPathParams, request.params);
-    const appointment = await service.cancel(request.tenantId, id);
-    return reply.code(HttpStatus.Ok).send(success(toAppointmentDto(appointment)));
+  // The body is ignored: none, {}, anything else, of any size (behavioral-contract §4.4). A child
+  // context keeps the authentication hook but swaps the JSON parser for one that drains the body.
+  void routes.register((cancelRoutes) => {
+    registerBodyDiscarder(cancelRoutes);
+    cancelRoutes.post('/appointments/:id/cancel', async (request, reply) => {
+      const { id } = validate(idPathParams, request.params);
+      const appointment = await service.cancel(request.tenantId, id);
+      return reply.code(HttpStatus.Ok).send(success(toAppointmentDto(appointment)));
+    });
+    return Promise.resolve();
   });
 }

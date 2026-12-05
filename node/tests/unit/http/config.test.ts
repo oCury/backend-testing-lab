@@ -62,6 +62,12 @@ describe('loadConfig (behavioral-contract §1: APP_ENV, PORT, DATABASE_URL, FIXE
     ['APP_ENV', { APP_ENV: '', DATABASE_URL }],
     ['DATABASE_URL', { APP_ENV: 'production' }],
     ['DATABASE_URL', { APP_ENV: 'production', DATABASE_URL: 'mysql://db/appointments' }],
+    ['DATABASE_URL', { APP_ENV: 'production', DATABASE_URL: 'postgres://user:s3cret@db:notaport/appointments' }],
+    ['DATABASE_URL', { APP_ENV: 'production', DATABASE_URL: 'postgres://user:s3cret@db:0/appointments' }],
+    ['DATABASE_URL', { APP_ENV: 'production', DATABASE_URL: 'postgres://user:s3cret@db:65536/appointments' }],
+    ['DATABASE_URL', { APP_ENV: 'production', DATABASE_URL: 'postgres://user:s3cret@db/appointments?sslmode=bogus' }],
+    ['DATABASE_URL', { APP_ENV: 'production', DATABASE_URL: 'postgres://user:s3cret@db/appointments?sslmode=' }],
+    ['DATABASE_URL', { APP_ENV: 'production', DATABASE_URL: 'postgres://user:s3cret@db/appointments?sslmode=disable&sslmode=bogus' }],
     ['PORT', { ...PRODUCTION_ENV, PORT: 'http' }],
     ['PORT', { ...PRODUCTION_ENV, PORT: '65536' }],
     ['PORT', { ...PRODUCTION_ENV, PORT: '-1' }],
@@ -78,9 +84,21 @@ describe('loadConfig (behavioral-contract §1: APP_ENV, PORT, DATABASE_URL, FIXE
     expect(configErrorOf(env).message).toContain(variable);
   });
 
-  it('never echoes the DATABASE_URL (it can hold a password) in an error', () => {
-    const error = configErrorOf({ ...PRODUCTION_ENV, DATABASE_URL: 'redis://user:s3cret-password@cache' });
+  // §1.1: a URL the PostgreSQL drivers can parse. The sslmode values are libpq's.
+  it.each([
+    'postgresql://app@db/appointments',
+    'postgres://app@db:1/appointments',
+    'postgres://app@db:65535/appointments',
+    ...['disable', 'allow', 'prefer', 'require', 'verify-ca', 'verify-full'].map((mode) => `postgres://app@db/appointments?sslmode=${mode}`),
+  ])('accepts the DATABASE_URL %s', (databaseUrl) => {
+    expect(loadConfig({ APP_ENV: 'production', DATABASE_URL: databaseUrl }).databaseUrl).toBe(databaseUrl);
+  });
 
-    expect(error.message).not.toContain('s3cret-password');
+  it('never echoes the DATABASE_URL (it can hold a password) in an error', () => {
+    const errors = ['redis://user:s3cret-password@cache', 'postgres://user:s3cret-password@db:notaport/x', 'postgres://user:s3cret-password@db/x?sslmode=bogus'].map(
+      (databaseUrl) => configErrorOf({ ...PRODUCTION_ENV, DATABASE_URL: databaseUrl }).message,
+    );
+
+    expect(errors.join('\n')).not.toContain('s3cret-password');
   });
 });

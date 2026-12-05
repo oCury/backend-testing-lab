@@ -91,6 +91,12 @@ func TestLoadConfig_RejectsInvalidValuesNamingTheVariable(t *testing.T) {
 		{"APP_ENV", productionEnv.with("APP_ENV", "")},
 		{"DATABASE_URL", productionEnv.without("DATABASE_URL")},
 		{"DATABASE_URL", productionEnv.with("DATABASE_URL", "mysql://db/appointments")},
+		{"DATABASE_URL", productionEnv.with("DATABASE_URL", "postgres://user:s3cret@db:notaport/appointments")},
+		{"DATABASE_URL", productionEnv.with("DATABASE_URL", "postgres://user:s3cret@db:0/appointments")},
+		{"DATABASE_URL", productionEnv.with("DATABASE_URL", "postgres://user:s3cret@db:65536/appointments")},
+		{"DATABASE_URL", productionEnv.with("DATABASE_URL", "postgres://user:s3cret@db/appointments?sslmode=bogus")},
+		{"DATABASE_URL", productionEnv.with("DATABASE_URL", "postgres://user:s3cret@db/appointments?sslmode=")},
+		{"DATABASE_URL", productionEnv.with("DATABASE_URL", "postgres://user:s3cret@db/appointments?sslmode=disable&sslmode=bogus")},
 		{"PORT", productionEnv.with("PORT", "http")},
 		{"PORT", productionEnv.with("PORT", "65536")},
 		{"PORT", productionEnv.with("PORT", "-1")},
@@ -111,11 +117,31 @@ func TestLoadConfig_RejectsInvalidValuesNamingTheVariable(t *testing.T) {
 	}
 }
 
-func TestLoadConfig_NeverEchoesTheDatabaseURL(t *testing.T) {
-	_, err := httpapi.LoadConfig(productionEnv.with("DATABASE_URL", "redis://user:s3cret-password@cache").lookup)
+// Behavioral-contract §1.1: a URL the PostgreSQL drivers can parse; the sslmode values are libpq's.
+func TestLoadConfig_AcceptsParseablePostgresURLs(t *testing.T) {
+	urls := []string{"postgresql://app@db/appointments", "postgres://app@db:1/appointments", "postgres://app@db:65535/appointments"}
+	for _, mode := range []string{"disable", "allow", "prefer", "require", "verify-ca", "verify-full"} {
+		urls = append(urls, "postgres://app@db/appointments?sslmode="+mode)
+	}
+	for _, databaseURL := range urls {
+		config, err := httpapi.LoadConfig(environment{"APP_ENV": "production", "DATABASE_URL": databaseURL}.lookup)
+		if err != nil || config.DatabaseURL != databaseURL {
+			t.Errorf("LoadConfig(DATABASE_URL=%s) = %q, %v; want it accepted", databaseURL, config.DatabaseURL, err)
+		}
+	}
+}
 
-	if err == nil || strings.Contains(err.Error(), "s3cret-password") {
-		t.Fatalf("LoadConfig() error = %v, want an error without the password", err)
+func TestLoadConfig_NeverEchoesTheDatabaseURL(t *testing.T) {
+	for _, databaseURL := range []string{
+		"redis://user:s3cret-password@cache",
+		"postgres://user:s3cret-password@db:notaport/x",
+		"postgres://user:s3cret-password@db/x?sslmode=bogus",
+	} {
+		_, err := httpapi.LoadConfig(productionEnv.with("DATABASE_URL", databaseURL).lookup)
+
+		if err == nil || strings.Contains(err.Error(), "s3cret-password") {
+			t.Errorf("LoadConfig() error = %v, want an error without the password", err)
+		}
 	}
 }
 

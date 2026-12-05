@@ -113,7 +113,8 @@ func TestConcurrency_BarrierCoordinatedCreates(t *testing.T) {
 			ctx := context.Background()
 			pool := database.NewPool(t)
 			a, b := beginSession(t, pool), beginSession(t, pool)
-			mustCreateIn(t, a, apptest.StoredAppointment(t, apptest.Overrides{}))
+			fromA := apptest.StoredAppointment(t, apptest.Overrides{})
+			mustCreateIn(t, a, fromA)
 			fromB := apptest.StoredAppointment(t, apptest.Overrides{})
 			resultB := make(chan error, 1)
 			go func() { resultB <- postgres.NewRepository(b.tx).Create(ctx, fromB) }()
@@ -126,13 +127,16 @@ func TestConcurrency_BarrierCoordinatedCreates(t *testing.T) {
 			if err := <-resultB; !errors.Is(err, tc.wantB) {
 				t.Fatalf("B's Create() error = %v, want %v", err, tc.wantB)
 			}
+			winner := fromA
 			if tc.wantB == nil {
 				if err := b.tx.Commit(ctx); err != nil {
 					t.Fatalf("commit B: %v", err)
 				}
-				if rows := countRows(t, pool, "status = 'scheduled' AND id = $1", string(fromB.ID())); rows != 1 {
-					t.Errorf("B's row: %d scheduled rows, want 1", rows)
-				}
+				winner = fromB
+			}
+			// Spec §9: the final persisted state — exactly one row, the winner's, and it is scheduled.
+			if all, won := countRows(t, pool, "true"), countRows(t, pool, "status = 'scheduled' AND id = $1", string(winner.ID())); all != 1 || won != 1 {
+				t.Errorf("persisted rows = %d (winner's scheduled rows %d), want exactly the winner's one", all, won)
 			}
 		})
 	}

@@ -74,13 +74,16 @@ func TestE2E_Run_ServesUntilItsContextEndsThenStopsGracefully(t *testing.T) {
 
 	baseURL := baseURLOf(t, stdout.waitFor(t, "server listening", exited))
 	created, err := callURL(t, baseURL, http.MethodPost, "/appointments", request{token: tokenA, json: slot("2030-01-15T14:00:00Z")})
+	// Checked before waiting for the log line, so a failed request reports its own cause.
+	if err != nil || created.status != http.StatusCreated {
+		stop()
+		<-exited
+		t.Fatalf("create = %+v, %v; want 201; output:\n%s", created, err, stdout.buffer.String())
+	}
 	confirmation := stdout.waitFor(t, "confirmation requested (email stand-in: logged, not sent)", exited)
 	stop()
 	<-exited
 
-	if err != nil || created.status != http.StatusCreated {
-		t.Fatalf("create = %+v, %v; want 201", created, err)
-	}
 	if confirmation["level"] != "info" || confirmation["appointmentId"] != decode[appointmentData](t, created).Data.ID {
 		t.Fatalf("confirmation log = %v, want level info and the created id", confirmation)
 	}

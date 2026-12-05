@@ -30,3 +30,28 @@ func TestParseRFC3339_RejectsDatesThatDoNotExist(t *testing.T) {
 		}
 	}
 }
+
+// Behavioral-contract §2 timestamp rule 5: the output format has a four-digit year, so the UTC instant
+// must stay in the years 0000–9999.
+func TestParseRFC3339_AcceptsInstantsWhoseUTCYearHasFourDigits(t *testing.T) {
+	cases := map[string]time.Time{
+		"9999-12-31T23:59:59.999Z":  time.Date(9999, 12, 31, 23, 59, 59, 999*int(time.Millisecond), time.UTC),
+		"9999-12-31T22:45:00-01:00": time.Date(9999, 12, 31, 23, 45, 0, 0, time.UTC),
+		"0000-01-01T00:00:00Z":      time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC),
+		"0000-01-01T01:00:00+01:00": time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC),
+	}
+	for input, want := range cases {
+		got, ok := httpapi.ParseRFC3339(input)
+		if !ok || !got.Equal(want) {
+			t.Errorf("ParseRFC3339(%q) = %v, %v; want %v", input, got, ok, want)
+		}
+	}
+}
+
+func TestParseRFC3339_RejectsInstantsWhoseUTCYearIsOutside0000To9999(t *testing.T) {
+	for _, input := range []string{"9999-12-31T23:30:00-23:45", "9999-12-31T23:59:59.999-00:01", "0000-01-01T00:00:00+00:01"} {
+		if got, ok := httpapi.ParseRFC3339(input); ok {
+			t.Errorf("ParseRFC3339(%q) = %v, want rejected", input, got)
+		}
+	}
+}
