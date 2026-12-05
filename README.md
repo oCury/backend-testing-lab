@@ -25,7 +25,8 @@ The domain is intentionally small. The project is about **correctness you can pr
 | M3 | Done: shared `db/migrations` (dbmate), PostgreSQL adapter, Testcontainers PostgreSQL 16, contract suite on PostgreSQL. |
 | M4 | Done (Node): cross-tenant negative tests, naive + barrier-coordinated concurrency tests, 8 mutation checks recorded. |
 | M5 | Done (Node): Fastify 5 HTTP API, zod validation, test-token auth, error catalogue, HTTP component tests (`app.inject()`), E2E against PostgreSQL 16 (real listener, real migrations, real entry-point process). |
-| M6–M8 | Not started. See [roadmap](docs/roadmap.md). |
+| M6a | Done (Go): domain, application service, test doubles, repository contract suite on the fake and on PostgreSQL 16 (pgx/v5), shared migrations via dbmate's Go library, tenant isolation, naive + barrier-coordinated concurrency, 13 Go mutation checks, golangci-lint. |
+| M6b–M8 | Not started (Go HTTP server + `conformance/`, CI, k6). See [roadmap](docs/roadmap.md). |
 
 ## Documentation (reading order)
 
@@ -52,7 +53,7 @@ The domain is intentionally small. The project is about **correctness you can pr
 
 - Node.js 26 (LTS) and npm
 - Docker (required for integration and E2E tests; there is **no** in-memory fallback)
-- Go ≥ 1.22 (from milestone M6)
+- Go 1.27 (`go/go.mod`; built and tested with 1.27.4) and, for linting, golangci-lint 2.x (`brew install golangci-lint`)
 
 ## Setup (Node.js)
 
@@ -78,6 +79,24 @@ Migrations live in `db/migrations` (plain SQL, shared by both implementations) a
 ```bash
 DATABASE_URL="postgres://user:pass@localhost:5432/appointments?sslmode=disable" npm run db:migrate
 ```
+
+## Setup (Go)
+
+```bash
+cd go
+go mod download
+go vet ./...
+go test ./...                                   # domain + application + contract suite on the in-memory fake; no Docker
+go test -race ./...
+golangci-lint run ./...                         # also lints the integration-tagged files (go/.golangci.yml)
+
+# Docker required (testcontainers-go starts postgres:16-alpine on a random port; never touches a local 5432)
+go test -count=1 -tags=integration ./...        # applies db/migrations with dbmate's Go library, then the PostgreSQL suites
+go test -race -count=1 -tags=integration ./...
+go test -count=1 -tags=integration -coverpkg=./internal/... -coverprofile=cover.out ./... && go tool cover -func=cover.out
+```
+
+The Go HTTP server (`cmd/api`) arrives in M6b; it will read the same environment variables as the Node server.
 
 ## Running the API (Node.js)
 

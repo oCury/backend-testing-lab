@@ -55,6 +55,19 @@ on the behavior), not because of a typo, missing import, or compile error. A com
 | 2026-12-05 | Node PG adapter: cancel `UPDATE` without `tenant_id = $2` (E2E run) | same E2E test (`expected [ 404, 404, 200, 404 ] …`: B cancelled A's appointment) | Yes, `cmp` identical |
 | 2026-12-05 | Migration: `CREATE UNIQUE INDEX` → `CREATE INDEX` (E2E run) | E2E `10 concurrent POSTs → exactly one 201 …` (`expected [ …(10) ] to have a length of 1 but got 10`) + E2E `409 SLOT_UNAVAILABLE when the slot is taken …` (`Tests  2 failed \| 16 passed (18)`) | Yes, `cmp` identical |
 | 2026-12-05 | Node pool: no `'error'` listener on the `pg.Pool` | E2E `answers 500 INTERNAL_ERROR … and keeps serving`: vitest reports `Unhandled Errors` · `error: terminating connection due to administrator command` (57P01), the event that kills a real process | Yes, `cmp` identical |
+| 2026-12-05 | Go domain: grid check moved before the future check in `domain.Schedule` | `TestSchedule_ReportsTheFutureRuleFirstForAPastAndMisalignedInstant` (`Schedule() error = scheduled_at is not aligned to the slot grid, want ErrScheduledAtNotInFuture`) | Yes, `ok …/internal/domain` |
+| 2026-12-05 | Go service: `RequestConfirmation` before `Repository.Create` | `TestCreate_RequestsExactlyOneConfirmationOnlyAfterTheAppointmentIsPersisted` (`the confirmation was requested before the appointment was persisted`) + `TestCreate_BR8_RequestsNoConfirmationWhenTheRepositoryRejectsTheInsert` | Yes, `ok …/internal/application` |
+| 2026-12-05 | Go PG adapter: `findByIDSQL` without `tenant_id = $2` (→ `$2::uuid IS NOT NULL`) | contract (PG) `reports not found for another tenant's appointment` + contract (PG) `reports CancelOutcomeNotFound for another tenant's appointment …` (`is scheduled but the cancel update matched no row`) + `TestTenantIsolation_RepositoryRefusesCrossTenantAccess` + `TestTenantIsolation_ServiceAnswersCrossTenantAccessLikeAnUnknownID` | Yes, `cmp` identical |
+| 2026-12-05 | Go PG adapter: cancel `UPDATE` without `tenant_id = $2` | contract (PG) `reports CancelOutcomeNotFound for another tenant's appointment …` (`{Kind:1 …}`) + both tenant-isolation tests (`tenant A's row changed`, `cancellation notices = 1, want 0`) | Yes, `cmp` identical |
+| 2026-12-05 | Go domain: `!input.ScheduledAt.After(now)` → `input.ScheduledAt.Before(now)` (`>` becomes `>=`) | `TestSchedule_RejectsAScheduledAtThatIsNotStrictlyLaterThanNow/equal_to_now_(strictly_later_is_required)` + `TestCreate_RejectsDomainRuleViolationsBeforePersisting/equal_to_the_clock's_now` | Yes, `cmp` identical |
+| 2026-12-05 | Go PG adapter: every `23505` → `ErrSlotUnavailable` (`ConstraintName` check removed) | unit `TestIsActiveSlotConflict/23505_on_the_primary_key` (no Docker) + `TestRepository_LetsADuplicatePrimaryKeyPropagateAsAPgError` + contract (PG) `rejects a duplicate id in a free slot with an error that is NOT ErrSlotUnavailable` | Yes, `cmp` identical |
+| 2026-12-05 | Go PG adapter: cancel `UPDATE` without `AND status = 'scheduled'` (no compare-and-set) | `TestConcurrency_ConcurrentCancelsRequestExactlyOneNotice` (`cancellation notices = 10, want exactly 1`) + `TestConcurrency_BarrierCoordinatedCancels` + contract (PG) `… AlreadyCancelled on a repeated cancel` + `… NotCancellable for a completed appointment …` (`status "cancelled", want status "completed"`) | Yes, `cmp` identical |
+| 2026-12-05 | Go PG adapter: `ORDER BY scheduled_at ASC` removed | `TestRepository_OrdersTheScheduleByOrderByNotByThePlan` only; the contract's ordering test **survives** (the partial index returns sorted rows), as on Node | Yes, `cmp` identical |
+| 2026-12-05 | Go in-memory fake: `FindByID` ignores the tenant | contract (fake) `reports not found for another tenant's appointment` + `… CancelOutcomeNotFound for another tenant's appointment …` + service `TestGetByID/another_tenant's_id` + `TestCancel_OutcomesWithoutATransitionRequestNoNotice/another_tenant's_id_…` | Yes, `cmp` identical |
+| 2026-12-05 | Migration: `CREATE UNIQUE INDEX` → `CREATE INDEX` (Go run) | `TestConcurrency_NaiveConcurrentCreatesForOneSlotBookItOnce` (`10 succeeded, 0 ErrSlotUnavailable`) + both `TestConcurrency_BarrierCoordinatedCreates` variants (`backend 92 did not block on a lock within 5s`: fails at the deadline, never hangs) + contract (PG) duplicate slot + `TestMigrations_CreateUniqueActiveAppointmentAsAPartialUniqueIndex` | Yes, `cmp` identical (`git status db/` clean) |
+| 2026-12-05 | Go PG adapter: `FindByID` treats every error as "not found" | `TestRepository_ReportsDatabaseFailuresAsErrorsNotAsDomainAnswers` (`FindByID = (found false, err <nil>), want an error`) | Yes, `cmp` identical |
+| 2026-12-05 | Go domain: `InvalidStateTransitionError.Error()` returns a fixed text | `TestAppointment_CancelRefusesACompletedAppointment` (`Error() = "invalid state transition", want it to name both statuses`) | Yes, `ok …/internal/domain` |
+| 2026-12-05 | Go dependency rule: `internal/domain/slot_grid.go` imports `net/http` | `golangci-lint run ./...` → `import 'net/http' is not allowed from list 'domain': the domain knows nothing about HTTP (depguard)` | Yes, `0 issues.` |
 
 ## Entries
 
@@ -890,3 +903,206 @@ and the server (and with it the pool) is closed before the container stops.
   `curl` create → 201 envelope with `"scheduled_at":"2030-01-15T14:00:00.000Z"`; SIGTERM → `"msg":"server stopped"`.
   It also showed Fastify's `FSTDEP022` deprecation for a top-level `maxParamLength`; moved to `routerOptions`, path-param
   tests re-run → `Tests  13 passed (13)`, no warning.
+
+---
+
+# Go
+
+## M6a – Go domain, application, PostgreSQL adapter (`go/internal`)
+
+All commands were run from `go/` with Go 1.27.4 (`go.mod`: `go 1.27`; module `github.com/andrecury/backend-testing-lab/go`; pgx v5.13.0, testcontainers-go v0.45.0, dbmate v2.38.2, google/uuid v1.6.0). Raw outputs of every step are numbered
+`001`–`090` in the run's scratchpad (`tdd/m6a/`). `D` = `go test ./internal/domain/`, `A` = `go test ./internal/application/...`,
+`I` = `go test -count=1 -tags=integration ./internal/infrastructure/postgres/` (Testcontainers `postgres:16-alpine`,
+random host port). A compile error is a pre-RED; each first cycle in a package went through one, then a stub with the final
+signature returning `errors.New("not implemented")` gave the behavioral RED.
+
+### BR1 – `domain.Schedule` creates a valid future appointment with status `scheduled`
+
+- **Expected behavior:** `now = 2030-01-15T13:00Z`, `scheduledAt = 14:00Z` → an `Appointment` with status `scheduled` and the input ids/instant.
+- **RED**
+  - Pre-RED: `D` → `no non-test Go files in …/internal/domain` · `[build failed]`. Fixed by adding `ids.go`, `status.go` and a `Schedule` stub.
+  - Observed failure: `D` → `--- FAIL: TestSchedule_CreatesAValidFutureAppointmentWithStatusScheduled` · `Schedule() error = not implemented, want nil`
+  - Why this is the *right* failure: package, type and signature exist; only the behavior is missing.
+- **GREEN:** `Schedule` returns the value with `status: StatusScheduled`, ignoring `now`. `D` → `ok`.
+- **REFACTOR:** none yet.
+- **Trade-offs:** ids are distinct named string types (`TenantID`, `AppointmentID`, …), so swapping a tenant id and an
+  appointment id in a call is a compile error; the UUID shape is checked at the HTTP boundary (M6b).
+
+### BR2 – `scheduledAt` must be strictly later than the injected `now`
+
+- **Expected behavior:** table `TestSchedule_RejectsAScheduledAtThatIsNotStrictlyLaterThanNow`: past, equal to `now`, and a 2030 slot judged by an injected 2040 `now` → `errors.Is(err, ErrScheduledAtNotInFuture)`.
+- **RED (past row only):** `D` → `--- FAIL: …/in_the_past` · `Schedule() error = <nil>, want ErrScheduledAtNotInFuture`.
+- **GREEN:** `if input.ScheduledAt.Before(now)` (deliberately the `<` minimum). `D` → `ok`.
+- **RED (equal row added):** `D` → `--- FAIL: …/equal_to_now_(strictly_later_is_required)` · `Schedule() error = <nil>, want ErrScheduledAtNotInFuture`.
+  The 2040-`now` row passed already (it is also a past instant); kept as documentation of "the injected clock decides".
+- **GREEN:** `if !input.ScheduledAt.After(now)`. `go test -v` → all three rows `--- PASS`.
+- **REFACTOR:** none.
+
+### D1 / ADR-0008 – the 15-minute slot grid, evaluated on the instant
+
+- **Expected behavior:** table `TestSchedule_EnforcesTheFifteenMinuteSlotGrid`: minutes off the grid, non-zero seconds,
+  milliseconds, nanoseconds, and a local `:00` that is `:40` in UTC (`+05:20`) → `ErrScheduledAtNotAligned`; `:15`, `:30`,
+  `:45` and a `+05:30` local `:00` (`:30` UTC) accepted. `SlotMinutes == 15` (scaffolding: the constant and the sentinel error).
+- **Wrong RED, corrected:** the first run failed the `+05:20` row with `Schedule() error = scheduled_at must be later than now`:
+  my test data (`14:00+05:20` = `08:40Z`) was in the past, so the future rule fired. Test bug, not behavior; changed to
+  `20:00+05:20` (`14:40Z`).
+- **RED:** `D` → five rows fail with `Schedule() error = <nil>, want scheduled_at is not aligned to the slot grid`.
+- **GREEN:** `IsAlignedToSlotGrid(t) = t.Truncate(SlotDuration).Equal(t)`, checked after the future rule. `D` → `ok`.
+- **Trade-offs:** `Truncate` works on the absolute instant since the zero time (itself a slot boundary) and Go time has no
+  leap seconds, so no epoch-modulo arithmetic (and no `UnixNano` overflow outside 1678–2262) is needed.
+
+### Contract §5 – validation order: future rule before the grid (characterization)
+
+- `TestSchedule_ReportsTheFutureRuleFirstForAPastAndMisalignedInstant` passed on its first run (`--- PASS`): the order came
+  from the BR2/D1 cycles. RED shown by mutation (checks swapped): `Schedule() error = scheduled_at is not aligned to the slot grid, want ErrScheduledAtNotInFuture`.
+
+### Value semantics – the instant is normalized to UTC, so equal appointments compare equal with `==`
+
+- **RED:** `D` → `ScheduledAt().Location() = -03:00, want UTC` · `appointments for the same instant differ: {… loc:<nil>} != {… loc:0x1fae6264a230}`.
+- **GREEN:** `scheduledAt: input.ScheduledAt.UTC()` (also strips the monotonic reading). `D` → `ok`.
+- **Trade-offs:** this is what lets every Go test (and the contract suite) compare whole `Appointment` values with `==`,
+  including values read back from PostgreSQL (pgx returns `time.Local`).
+
+### Storage boundary – `domain.Restore` rehydrates without creation rules and refuses an unknown status
+
+- **RED:** stub `Restore` → `Restore() error = not implemented` (3 rows) and `Restore() error = not implemented, want ErrUnknownStatus`.
+- **GREEN:** `Status.IsKnown()` guard (`fmt.Errorf("%w: %q", ErrUnknownStatus, …)`), then the value in UTC. `D` → `ok`.
+- **REFACTOR:** `Schedule` and `Restore` share `fromProps`. `go test ./internal/domain/ && go vet ./internal/domain/` → `ok`.
+- **Trade-offs:** in Go the unknown-status guard lives in the domain (Node put it in the row mapper), so the PostgreSQL
+  scanner cannot cast a bad row into an `Appointment` either.
+
+### BR5 / ADR-0004 – the cancel transition table (`Appointment.Cancel`)
+
+- **scheduled → cancelled, `Transitioned: true`, receiver unchanged:** RED `Cancel() error = not implemented` → GREEN
+  `withStatus` on a value receiver (the copy is the immutability). `D` → `ok`.
+- **cancelled → cancelled, `Transitioned: false`:** RED `Cancel() = (status "cancelled", transitioned true), want ("cancelled", false)` → GREEN early return. `D` → `ok`.
+- **completed → `*InvalidStateTransitionError{From: completed, To: cancelled}`** (`errors.Is(err, ErrInvalidStateTransition)`
+  and `errors.As`): RED `Cancel() error = <nil>, want ErrInvalidStateTransition` → GREEN `switch` with `default` returning the
+  typed error, plus its `Is` method. `go test … && go vet …` → `ok`.
+- **Trade-offs:** Go has no exhaustive switch; `default` covers `completed` and anything else, and `Restore` already refuses
+  unknown statuses. The error's `Error()` text naming both statuses was asserted later (mutation row).
+
+### Repository contract suite on the in-memory fake (`apptest.RunRepositoryContract`)
+
+The fake was driven one test at a time through the same 16-test contract as Node (`TestInMemoryRepository_SatisfiesTheRepositoryContract`):
+
+| Test added | RED (excerpt) | GREEN |
+|---|---|---|
+| created appointment returned by id, field for field (`==`) | `Create() error = not implemented` | map under a `sync.Mutex`, find by id |
+| unknown id → not found, no error | passed first run (characterization) | — |
+| another tenant's id → not found | `FindByID(bbbb…, …) = ({… tenantID:aaaa…}, found true, err <nil>), want not found` | tenant check in `findLocked` |
+| second active (tenant, doctor, slot) → `ErrSlotUnavailable` | `Create() error = <nil>, want ErrSlotUnavailable` | conflict on doctor + instant (minimum) |
+| same doctor and slot, other tenant → allowed (+ other doctor) | `Create() error = the doctor already has an active appointment in this slot` | tenant in the slot key |
+| duplicate id in a free slot → an error that is NOT `ErrSlotUnavailable` | `Create() error = <nil>, want a non-nil error that is not ErrSlotUnavailable` | `errDuplicateID` (plays the PK violation) |
+| cancelled/completed rows never occupy a slot | `Create() error = the doctor already has an active appointment in this slot` | only `scheduled` rows conflict (the partial index) |
+| list: tenant + doctor + scheduled, ascending | `ListScheduledForDoctor() error = not implemented` | filter + `slices.SortFunc` |
+| list: empty, **non-nil** slice | passed first run (characterization) | — |
+| cancel scheduled → `CancelOutcomeCancelled` | `CancelIfScheduled() error = not implemented` | minimal: cancel by id |
+| repeat → `AlreadyCancelled`; completed → `NotCancellable` unchanged; unknown → `NotFound`; other tenant → `NotFound`, A unchanged; slot released | four failures, e.g. `outcome = (kind 1, status "cancelled"), want (CancelOutcomeAlreadyCancelled, cancelled)` and `CancelIfScheduled() error = cannot transition an appointment from completed to cancelled`; the slot-release test passed (characterization) | compare-and-set under the lock, tenant-scoped |
+
+Result: `go test -v ./internal/application/...` → 20 `--- PASS` lines (16 tests + 4 groups). The "empty list is non-nil"
+assertion is Go-specific: it keeps `[]`, not `null`, in the future JSON response.
+
+### `AppointmentService` (unit, fake + recording doubles)
+
+- **BR1 through the service** (fresh v4 id, persisted): RED `Create() error = not implemented` → GREEN `Schedule` + `Repository.Create`. `A` → `ok`.
+- **ADR-0005 – exactly one confirmation, only after persistence (checked inside the notifier's `Observe` hook):**
+  RED `notifications = [], want [{Kind:confirmation …}]` → GREEN `_ = Notifier.RequestConfirmation(…)` after the insert.
+- **BR8 + domain rules before persistence:** both passed on their first run (characterization; the early returns already
+  existed). RED shown by mutation (notify before create): `the confirmation was requested before the appointment was persisted` and
+  `notifications = [{Kind:confirmation …}], want none`.
+- **BR9 – notifier fails → success, one log entry with `notification`, `appointment_id`, `error`:** RED
+  `log entries = [], want exactly one` → GREEN `notifyBestEffort` (`Logger.ErrorContext`, which `*slog.Logger` satisfies as is).
+- **GetByID** (any status; unknown and other tenant → `ErrAppointmentNotFound`): RED `GetByID() = (…, not implemented)` ×3 → GREEN.
+- **ListScheduledForDoctor:** RED `ListScheduledForDoctor() = ([], not implemented), want [early, late]` → GREEN delegation.
+- **Cancel, scheduled → one cancellation notice:** RED `Cancel() = (…, not implemented)` → GREEN (minimal: notify every outcome).
+- **Cancel outcomes without a transition (repeat, completed, unknown, other tenant) request no notice**, plus **an outcome kind
+  the service does not know is an error** (stub repository returning the zero `CancelOutcome`): RED, e.g.
+  `cancellation notices = [{Kind:cancellation_notice …}], want none`, `Cancel() error = <nil>, want *InvalidStateTransitionError{completed → cancelled}`,
+  `Cancel() error = <nil>, want an unexpected-outcome error` → GREEN `switch outcome.Kind` with a `default` that returns
+  `errUnexpectedCancelOutcome`. `go test ./internal/... && go vet ./internal/...` → 3× `ok`.
+- **Slip (honest):** BR9 for the cancellation notice and "repository failures propagate unchanged" (`FailingRepository`)
+  passed on their first run: `notifyBestEffort` and the `if err != nil { return … }` lines were written in earlier GREEN steps
+  ahead of their own tests. Logged as characterization.
+
+### ADR-0007 – the shared `db/migrations` applied by dbmate's **Go library**
+
+- **Expected behavior:** after `pgtest.Start`, `schema_migrations` holds `20261205200623`.
+- **RED** (`pgtest.Migrate` as a no-op stub): `I` → `TRUNCATE appointments: ERROR: relation "appointments" does not exist (SQLSTATE 42P01)`.
+  Before that line the run shows the real lifecycle: `Creating container for image postgres:16-alpine` · `Waiting for … log message
+  "database system is ready to accept connections" (occurrence: 2), port 5432/tcp to be listening` · `Container is ready` ·
+  after the test `Container stopped` · `Container terminated`.
+- **GREEN:** `dbmate.New(url)` with `MigrationsDir = [<repo>/db/migrations]` (found from the source file, not the cwd),
+  `AutoDumpSchema = false`, `Log = io.Discard`, driver `github.com/amacneil/dbmate/v2/pkg/driver/postgres`. `I` → `ok … 1.923s`.
+- **Characterization (passed first run; the SQL is M3's):** partial unique index definition from `pg_indexes`; `CHECK`
+  rejects `'archived'` with 23514; `Rollback()` drops the table and `Migrate()` re-applies it on a container of its own
+  (`pgtest.StartForTest`, `--- PASS … (1.36s)`).
+- **Lifecycle design:** one container per package in `TestMain` (fails loudly with "integration tests need Docker (no
+  in-memory fallback)" and exit 1 when it cannot start); each test gets its own `pgxpool` on a `TRUNCATE`d table, closed in
+  `t.Cleanup`, so every pool is closed before `TestMain` terminates the container. `StartForTest` registers
+  `Terminate` **before** `pool.Close` (cleanups are LIFO), and every cleanup uses a fresh `context.Background()` with a timeout.
+
+### PostgreSQL adapter (`internal/infrastructure/postgres`, pgx/v5) – contract suite on real PostgreSQL 16
+
+- **RED** (all methods stubbed): `I` → `16 FAIL` (leaf subtests), e.g. `contract.go:238: Create() error = not implemented`.
+- **GREEN, step 1 – `Create` + tenant-scoped `FindByID`, no error mapping yet:** the three create/find tests and four of
+  the five slot tests pass; the real constraint shows up in the RED that drives the mapping:
+  `Create() error = insert appointment: ERROR: duplicate key value violates unique constraint "unique_active_appointment" (SQLSTATE 23505), want ErrSlotUnavailable`.
+- **GREEN, step 2 – map only `23505` + `ConstraintName == "unique_active_appointment"` via `errors.As(err, &*pgconn.PgError)`:**
+  the five slot tests `--- PASS`. Unit test `TestIsActiveSlotConflict` (no Docker; PK 23505, other SQLSTATE naming the index,
+  non-PG error, nil, wrapped) written after the mapping: characterization, killed by the "every 23505" mutation.
+- **GREEN, step 3 – list** (`ORDER BY scheduled_at ASC`, `pgx.CollectRows`, which returns a non-nil empty slice): both list tests `--- PASS`.
+- **GREEN, step 4 – cancel:** `UPDATE … WHERE id = $1 AND tenant_id = $2 AND status = 'scheduled' RETURNING …`; on
+  `pgx.ErrNoRows`, a tenant-scoped read explains why. `go vet -tags=integration ./...` + contract → `16 PASS:`.
+- **PostgreSQL-only, characterization:** duplicate primary key propagates as `*pgconn.PgError` 23505 on `appointments_pkey`;
+  a session in `America/Sao_Paulo` reads back the same instant in UTC; ordering holds with index scans disabled
+  (plan-independent ORDER BY test, written up front this time because Node's mutation run had shown the contract alone
+  cannot kill a missing ORDER BY); a closed pool yields errors, never "not found" / `CancelOutcomeNotFound` / `ErrSlotUnavailable`.
+
+### BR7 – tenant isolation (repository and service, real PostgreSQL)
+
+- `TestTenantIsolation_RepositoryRefusesCrossTenantAccess` (B's find / list / cancel of A's id → not found / empty /
+  `CancelOutcomeNotFound`; A's `row_to_json` text byte-identical) and `TestTenantIsolation_ServiceAnswersCrossTenantAccessLikeAnUnknownID`
+  (B's `GetByID` and `Cancel` of A's id and of a random id → `ErrAppointmentNotFound`; row identical; 0 notices) passed on
+  their first run: the tenant predicates came from the adapter cycles. REDs by mutation (table): tenant filter removed from
+  `findByIDSQL` and from the cancel `UPDATE`.
+
+### BR3 / ADR-0004 – concurrency on real PostgreSQL
+
+- **Naive** (`TestConcurrency_NaiveConcurrentCreatesForOneSlotBookItOnce`): 10 goroutines wait on a closed-later `start`
+  channel, then call `service.Create` for one slot → 1 success, 9 `ErrSlotUnavailable`, 1 scheduled row, 1 confirmation.
+- **10 concurrent cancels** through the service → no errors, exactly 1 cancellation notice.
+- **Barrier-coordinated creates** (two `pgx.Tx`, the real repository inside each): A inserts and holds its uncommitted
+  index entry; B's insert runs in a goroutine; the test polls `pg_stat_activity` for B's pid (`tx.Conn().PgConn().PID()`)
+  until `wait_event_type = 'Lock'` with a 5 s deadline (`SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '10s'`
+  so a broken run fails fast). Variant *commit*: B gets `ErrSlotUnavailable`. Variant *rollback*: B's insert succeeds and commits.
+- **Barrier-coordinated cancels:** A's compare-and-set holds the row lock; B's cancel is seen blocked; after A commits, B
+  reports `CancelOutcomeAlreadyCancelled` (READ COMMITTED re-check).
+- All passed on their first run, also under `-race` (`go test -count=1 -race -v -tags=integration -run Concurrency` →
+  4 `--- PASS`, no `DATA RACE`). REDs by mutation: non-unique index (naive: `10 succeeded, 0 ErrSlotUnavailable`; barriers:
+  `backend 92 did not block on a lock within 5s`) and the cancel `UPDATE` without `status = 'scheduled'`
+  (`cancellation notices = 10, want exactly 1`).
+- **What `-race` does and does not prove:** it found no unsynchronized Go memory access in the fake, the recording doubles
+  or the goroutine fan-out. It says nothing about double booking; the constraint and the barrier tests do.
+
+### Lint – golangci-lint 2.15.0 (Homebrew), `go/.golangci.yml`
+
+- Linters on top of the defaults: `depguard` (the dependency rule: `internal/domain` may not import `net/http`,
+  `database/sql`, pgx or other project packages; `internal/application` may not import HTTP, SQL, pgx, Testcontainers or
+  infrastructure), `errorlint`, `gocritic`, `misspell`, `nolintlint`, `unconvert`; formatters `gofmt`, `goimports`.
+  Integration-tagged files are linted (`run.build-tags: [integration]`).
+- First run: 1 issue, `errorlint: non-wrapping format verb for fmt.Errorf` in `pgtest.joinTerminate` → `errors.Join`. Then `0 issues.`
+- The depguard rule was proven by mutation (domain importing `net/http`, table row).
+
+### M6a gate
+
+- `go vet ./... && go test ./... && go test -count=1 -tags=integration ./... && go test -race ./... && go test -race -count=1 -tags=integration ./...`
+  → `exit=0`; `go test -count=1 -tags=integration ./...` → `ok …/internal/infrastructure/postgres 2.950s`;
+  `-race -count=1 -tags=integration` → `ok …/internal/infrastructure/postgres 4.790s`; `pgtest` → `[no test files]`.
+- `go vet -tags=integration ./...` → clean. `golangci-lint run ./...` → `0 issues.`
+- Test count (`go test -count=1 -json`, test functions + subtests): unit `79 pass`; unit + integration `116 pass`; 0 fail.
+- Coverage (`-coverpkg`, blocks merged across test binaries): unit run over domain + application → **100% (54/54
+  statements)**; unit + integration over all of `internal/` → `total: 90.8%`, production code **96.9% (94/97)**: domain 100%
+  (27/27), application 100% (27/27), postgres 93.0% (40/43). Uncovered: a scan error inside `pgx.CollectRows`, a failure of
+  the explaining read after a cancel that matched no row, and the unreachable `default` of `outcomeWithoutTransition`
+  (statuses only move forward). Test helpers: `apptest` 91.0%, `pgtest` 78.4%.

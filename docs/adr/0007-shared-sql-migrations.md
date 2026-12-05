@@ -1,6 +1,6 @@
 # ADR-0007: One set of plain-SQL migrations, shared by both implementations
 
-- **Status:** Accepted (directory and format). Tool choice: **dbmate, accepted for Node at M3** (verified on macOS arm64, see below); Go library and CI runner still to verify at M6/M7.
+- **Status:** Accepted (directory and format). Tool choice: **dbmate, accepted for Node at M3 and for Go at M6a** (both verified on macOS arm64, see below); the CI runner is still to verify at M7.
 - **Date:** 2026-12-05
 
 ## Context
@@ -31,6 +31,19 @@ integration tests run the **same** migrations (no schema built only inside test 
 - Integration tests prove the files apply (`schema_migrations` has one version, `pg_indexes` shows the partial index)
   and that `rollback` followed by `migrate` works.
 - The fallback (tiny runners) was **not** needed. The Go side (library API or the same binary) is checked at M6.
+
+## Verification (M6a, Go, 2026-12-05)
+
+- Library: `github.com/amacneil/dbmate/v2` v2.38.2 (`pkg/dbmate`) with the driver package
+  `github.com/amacneil/dbmate/v2/pkg/driver/postgres` imported for its side effect (it registers `postgres://`; it uses `lib/pq`,
+  so the URL also needs `?sslmode=disable`).
+- The integration helper (`go/internal/infrastructure/postgres/pgtest/migrate.go`) calls `dbmate.New(url)`, sets
+  `MigrationsDir` to the repository's `db/migrations` (resolved from the source file, so it does not depend on the directory
+  `go test` runs in), `AutoDumpSchema = false` (the Node runner's `--no-dump-schema`) and `Log = io.Discard`, then `Migrate()`
+  or `Rollback()`. No binary, no shelling out.
+- Integration tests prove it: `schema_migrations` holds `20261205200623`, `pg_indexes` shows the partial unique index, and
+  `Rollback()` then `Migrate()` works on a dedicated container.
+- Same files, same tool, same tracking table for both stacks. The fallback (tiny runners) was **not** needed.
 
 ## Alternatives considered
 

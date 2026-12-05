@@ -68,7 +68,10 @@ export function appointmentRepositoryContract(makeRepo: () => Promise<Repo>) {
 ```
 
 If the fake passes and PostgreSQL fails (or vice versa), the fake is lying and must be fixed.
-Go does the same with a `func RunRepositoryContract(t *testing.T, newRepo func(t *testing.T) Repository)`.
+Go does the same with `apptest.RunRepositoryContract(t *testing.T, newRepository func(t *testing.T) application.AppointmentRepository)`
+(`go/internal/application/apptest/contract.go`): `TestInMemoryRepository_SatisfiesTheRepositoryContract` runs it in the unit
+build, `TestRepository_SatisfiesTheRepositoryContract` (`-tags=integration`) on PostgreSQL. The same 16 tests, compared with `==`
+on `Appointment` values (the domain keeps instants in UTC, so equal values compare equal).
 
 Behaviors that are PostgreSQL-only (lock waits, SQLSTATE, `TIMESTAMPTZ` round-trip, constraint
 names) stay in the integration suite only.
@@ -77,7 +80,10 @@ names) stay in the integration suite only.
 
 ### Container lifecycle
 
-1. Start `postgres:16-alpine` once per test file (Node: `beforeAll`; Go: `TestMain` per package).
+1. Start `postgres:16-alpine` once per test file (Node: `beforeAll`; Go: `TestMain` per package). Go: `TestMain`
+   in `go/internal/infrastructure/postgres` starts it with `pgtest.Start` and exits 1 with a message when Docker is unavailable;
+   each test gets its own `pgxpool` on a `TRUNCATE`d table, closed in `t.Cleanup` (so before `TestMain` terminates the
+   container). Tests that change the schema use `pgtest.StartForTest(t)`, which registers `Terminate` before `pool.Close`.
 2. Testcontainers waits for readiness via a log/wait strategy, **not** a fixed `sleep`.
 3. Read the **dynamic** connection URI from the container (random host port; never 5432).
 4. Apply the real migrations from `db/migrations` (same files as development).
@@ -94,7 +100,7 @@ names) stay in the integration suite only.
 | Item | Assertion |
 |---|---|
 | Create and retrieve | round-trip equality, including `scheduled_at` to the millisecond |
-| Unknown ID | `null` / `nil, nil` (not an error) |
+| Unknown ID | `null` (Node) / `found == false` with a nil error (Go) |
 | Duplicate active slot | adapter throws `SlotUnavailableError`; underlying error is `23505` on `unique_active_appointment` |
 | Only that constraint maps to conflict | insert a duplicate **primary key** with a different slot → not `SlotUnavailableError` |
 | Same slot, other tenant / other doctor | both succeed |
@@ -235,6 +241,9 @@ npm run db:migrate         # apply db/migrations with dbmate to $DATABASE_URL
 go test ./...                                  # unit
 go test -count=1 -tags=integration ./...       # integration + e2e (Docker), -count=1 defeats test caching
 go test -race ./...
+go test -race -count=1 -tags=integration ./...  # the integration suite under the race detector
+go vet ./... && golangci-lint run ./...         # .golangci.yml lints integration-tagged files too
+go test -count=1 -tags=integration -coverpkg=./internal/... -coverprofile=cover.out ./... && go tool cover -func=cover.out
 ```
 
 CI (GitHub Actions) runs all of the above; `ubuntu-latest` runners ship with Docker, which

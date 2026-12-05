@@ -12,7 +12,7 @@ milestone is done only when its gate was **executed** and the output recorded, n
 | M3 | `db/migrations`, PostgreSQL adapter, Testcontainers setup, repository contract suite | Integration suite green against real PostgreSQL 16; contract suite green on fake **and** PostgreSQL | Done (2026-12-05) |
 | M4 | Tenant isolation + concurrency | Cross-tenant negative tests; naive + barrier-coordinated concurrency tests; mutation checks recorded | Done (2026-12-05, Node) |
 | M5 | Fastify HTTP API, test auth adapter, error mapping, E2E | HTTP component + E2E suites green; E2E boundary documented | Done (2026-12-05, Node) |
-| M6 | Go implementation + `conformance/` suite | Go unit + integration (`-tags=integration`) + `-race` green; conformance suite green against **both** servers | Not started |
+| M6 | Go implementation + `conformance/` suite | Go unit + integration (`-tags=integration`) + `-race` green; conformance suite green against **both** servers | In progress: **M6a done (2026-12-05)**: Go domain, application, in-memory fake, contract suite, PostgreSQL adapter (pgx), dbmate Go library, tenant isolation, concurrency, mutation checks, golangci-lint. M6b (HTTP server, `conformance/`) not started |
 | M7 | GitHub Actions CI + README completion | Green CI run from a clean checkout (link recorded) | Not started |
 | M8 | k6 performance exercise, both servers | Report with hardware, config, p50/p95/p99, RPS, expected vs unexpected errors, bottlenecks | Not started |
 
@@ -22,7 +22,7 @@ milestone is done only when its gate was **executed** and the output recorded, n
 |---|---|---|
 | M0 | Node.js (LTS line) + npm | v26.13.0 / 11.20.0: OK |
 | M3 | Docker daemon | OrbStack running (verified at M3: Testcontainers started `postgres:16-alpine` on random ports) |
-| M6 | Go ≥ 1.22 (routing patterns) | **Not installed**: `brew install go` |
+| M6 | Go ≥ 1.22 (routing patterns) | Go 1.27.4 (Homebrew), `go.mod` says `go 1.27`; golangci-lint 2.15.0 (Homebrew) |
 | M8 | k6 | Not checked yet |
 
 ## Decisions D1–D3 (recommendations adopted as defaults on 2026-12-05 for the autonomous build; the author may revert)
@@ -31,4 +31,4 @@ milestone is done only when its gate was **executed** and the output recorded, n
 |---|---|---|---|
 | D1 | Enforce a slot grid? | Yes, 15 minutes, reject misaligned ([ADR-0008](adr/0008-timestamp-and-slot-contract.md)) | M1 tests for BR2 |
 | D2 | Does the first cancellation request a notice? | Yes, exactly one, best-effort ([ADR-0004](adr/0004-idempotent-cancellation.md)) | M2 notifier port |
-| D3 | Migration tool | dbmate, verified at M3 for Node on macOS arm64 (npm `dbmate@2.38.2`); Go library still to verify at M6; fallback: tiny runners ([ADR-0007](adr/0007-shared-sql-migrations.md)) | M3 |
+| D3 | Migration tool | dbmate, verified at M3 for Node on macOS arm64 (npm `dbmate@2.38.2`) and at M6a for Go (library `github.com/amacneil/dbmate/v2` v2.38.2: migrate + rollback); CI runner still to verify at M7; fallback: tiny runners ([ADR-0007](adr/0007-shared-sql-migrations.md)) | M3 |

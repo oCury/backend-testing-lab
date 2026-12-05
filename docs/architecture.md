@@ -73,7 +73,12 @@ type CancelOutcome =
 
 Node implementation: [`node/src/application/ports.ts`](../node/src/application/ports.ts).
 
-Go mirrors these with `context.Context` as the first parameter and `error` as the last return.
+Go mirrors these with `context.Context` as the first parameter and `error` as the last return
+([`go/internal/application/ports.go`](../go/internal/application/ports.go)). Go-specific choices: `FindByID` returns
+`(appointment, found bool, err error)` (the comma-ok idiom, so `Appointment` stays a value type instead of a nil-able pointer);
+`CancelOutcome` is a struct with a `Kind` enum whose zero value is deliberately invalid; the `Logger` port is
+`ErrorContext(ctx, msg, args...)`, which `*slog.Logger` satisfies without an adapter; domain errors are sentinels for
+`errors.Is` plus a typed `*InvalidStateTransitionError` for `errors.As`.
 
 Design notes:
 - **Every repository method that reads or mutates a row takes `tenantId` explicitly.** There is no
@@ -202,9 +207,14 @@ backend-testing-lab/
     tests/integration/support/  # Testcontainers PostgreSQL 16 lifecycle + dbmate runner
     package.json  package-lock.json  tsconfig.json  vitest.config.ts  eslint.config.js  .nvmrc
   go/
-    cmd/api/
-    internal/{domain,application,infrastructure,httpapi}/
-    go.mod  go.sum
+    cmd/api/                  # composition root (M6b)
+    internal/domain/          # Appointment value, statuses, transitions, slot grid, errors (no project or I/O imports)
+    internal/application/     # ports, AppointmentService
+    internal/application/apptest/   # test doubles, fixtures, RunRepositoryContract (imported only by _test files)
+    internal/infrastructure/postgres/         # pgx/v5 repository; *_integration_test.go behind //go:build integration
+    internal/infrastructure/postgres/pgtest/  # (integration tag) Testcontainers PostgreSQL 16 lifecycle + dbmate Go library
+    internal/httpapi/         # net/http layer (M6b)
+    go.mod  go.sum  .golangci.yml   # golangci-lint: depguard enforces the dependency rule
   conformance/                # black-box HTTP suite run against both servers (ADR-0001, M6)
   perf/                       # k6 scripts (M8)
   docs/
