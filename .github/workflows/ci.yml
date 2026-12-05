@@ -1,0 +1,119 @@
+name: CI
+
+# Every job uses the real PostgreSQL 16 through Testcontainers (ubuntu-latest ships with Docker).
+# There is no in-memory fallback: if Docker is unavailable, the integration, E2E and conformance
+# steps fail loudly (ADR-0006).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  node:
+    name: Node.js (typecheck, lint, unit, integration, e2e, coverage)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: node
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: node/.nvmrc
+          cache: npm
+          cache-dependency-path: node/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - name: Unit tests (no Docker)
+        run: npm run test:unit
+      - name: Unit coverage thresholds (domain + application, 80%)
+        run: npm run test:coverage
+      - name: Integration tests (Testcontainers PostgreSQL 16)
+        run: npm run test:integration
+      - name: E2E tests (real listener + PostgreSQL 16 + entry-point process)
+        run: npm run test:e2e
+      - name: Coverage over all of src/ (unit + integration + e2e)
+        run: npm run test:coverage:all -- --coverage.reporter=text-summary --coverage.reporter=lcov
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: node-coverage
+          path: node/coverage/
+          if-no-files-found: warn
+          retention-days: 14
+
+  go:
+    name: Go (vet, golangci-lint, unit, integration, race)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - run: go mod download
+      - run: go vet ./...
+      - name: go vet (integration-tagged files)
+        run: go vet -tags=integration ./...
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+          working-directory: go
+      - name: Unit tests (no Docker)
+        run: go test -count=1 ./...
+      - name: Integration + E2E tests (Testcontainers PostgreSQL 16)
+        run: go test -count=1 -tags=integration ./...
+      - name: Race detector (unit + integration + E2E)
+        run: go test -race -count=1 -tags=integration ./...
+
+  conformance:
+    name: Conformance (${{ matrix.target }} server)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [node, go]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: node/.nvmrc
+          cache: npm
+          cache-dependency-path: |
+            node/package-lock.json
+            conformance/package-lock.json
+      - uses: actions/setup-go@v7
+        if: matrix.target == 'go'
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: go/go.sum
+      - name: Install the Node server's dependencies
+        if: matrix.target == 'node'
+        working-directory: node
+        run: npm ci
+      - name: Install the conformance suite's dependencies
+        working-directory: conformance
+        run: npm ci
+      - name: Typecheck the conformance suite
+        working-directory: conformance
+        run: npm run typecheck
+      - name: Run the conformance suite against the ${{ matrix.target }} server
+        working-directory: conformance
+        run: npm run conformance:${{ matrix.target }}
