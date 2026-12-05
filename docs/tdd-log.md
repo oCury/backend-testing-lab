@@ -84,6 +84,13 @@ on the behavior), not because of a typo, missing import, or compile error. A com
 | 2026-12-05 | Go dependency rule: `internal/httpapi/dto.go` imports `github.com/jackc/pgx/v5` | `golangci-lint run ./...` → `import 'github.com/jackc/pgx/v5' is not allowed from list 'httpapi': … (depguard)` | Yes, `0 issues.` |
 | 2026-12-05 | CI workflow: `${{ matrix.target }}` → `${{ matrix.targt }}` in the conformance step | `actionlint` exit 1: `property "targt" is not defined in object type {target: string} [expression]` | Yes, `cmp` identical, `actionlint` exit 0 |
 | 2026-12-05 | CI workflow: `run: go mod download` → `run: cd $GITHUB_WORKSPACE/go && ls *.mod` | `actionlint` exit 1 (shellcheck): `SC2035 … Use ./*glob* or -- *glob*` + `SC2086 … Double quote to prevent globbing and word splitting` | Yes, `cmp` identical, `actionlint` exit 0 |
+| 2026-12-05 | perf helper: `conflictTarget` ignores the phase (`distinctSlot('measured', …)`) | `conflictTarget: warm-up and measured runs contend for different slots` (`ℹ pass 15 · ℹ fail 1`) | Yes, `cmp` identical, `ℹ pass 16` |
+| 2026-12-05 | perf helper: `classifyCreate` treats **any** 409 as an expected conflict (error code not checked) | `classifyCreate: only 201 counts as a booking; 409 SLOT_UNAVAILABLE is expected only where conflicts are` (`ℹ fail 1`) | Yes, `cmp` identical, `ℹ pass 16` |
+| 2026-12-05 | k6 distinct-slots: `distinctSlot(PHASE, index % 50)` (slots repeat) | k6 warm-up: `✗ 'count==0' count=1337`, `bookings_created 50`, console `unexpected create response: status=409 … SLOT_UNAVAILABLE`; `perf/run.sh` → `ERROR: node × distinct-slots warm-up: k6 exited 99`, exit 1 | Yes, `cmp` identical |
+| 2026-12-05 | k6 conflict-heavy: in the measured phase the winner cancels with the **other** tenant's token | k6 measured: `✗ 'count==0' count=4`, `✗ cancel: 200 ↳ 0% — ✓ 0 / ✗ 4`, console `unexpected cancel response: status=404 … APPOINTMENT_NOT_FOUND`; `perf/run.sh` → `ERROR: node × conflict-heavy: k6 exited 99` | Yes, `cmp` identical |
+| 2026-12-05 | Node `reusingPoolQueries`: always `client.release()` (keeps a client even after FATAL) | `a FATAL error (the backend was terminated) still discards the client, and the pool recovers` (`Error: Connection terminated unexpectedly`, `Tests  1 failed \| 1 passed (2)`) | Yes, `cmp` identical |
+| 2026-12-05 | Node `reusingPoolQueries`: keep the client on any `DatabaseError` (severity not checked) | same test (`Error: Connection terminated unexpectedly`, `Tests  1 failed \| 1 passed (2)`) | Yes, `cmp` identical |
+| 2026-12-05 | Node composition root: `new PostgresAppointmentRepository(pool)` (the fix unwired) | E2E `20 sequential 409 SLOT_UNAVAILABLE leave the server's connections in place` (`expected [] to deeply equal [ 299 ]`); k6 conflict-heavy smoke (32 VUs, 4 s): `db_sessions=10154`, 1996.1 RPS (10 sessions with the fix) | Yes, `cmp` identical |
 
 ## Entries
 
@@ -1307,3 +1314,87 @@ commands; the full table is in [verification.md](verification.md).
   `postgres:16-alpine`: `ls node_modules/@dbmate` → `linux-x64`; `dbmate version 2.38.2`; `Applied: 20261205200623_create_appointments.sql`;
   `Applied: 1 · Pending: 0`; `Rolled back: …`; `Applied: …`; `pg_indexes` → `CREATE UNIQUE INDEX unique_active_appointment … WHERE
   ((status)::text = 'scheduled'::text)`. ADR-0007's status now reads "dbmate accepted"; the tiny-runner fallback was never needed.
+
+---
+
+## M8 – k6 performance exercise (FR10)
+
+The measured results and their analysis are in [performance.md](performance.md). This section records how the
+measuring code was built and the one production defect the measurements found. Raw outputs: the session
+scratchpad `tdd/m8/001-121` (outside the repository) and `perf/results/` (git-ignored except `summary.md`).
+
+### M8 – Workload helpers (`perf/lib/workload.js`, `node --test perf/lib/`)
+
+- **Expected behavior:** distinct-slots iterations book consecutive 15-minute slots; warm-up and measured runs use
+  disjoint windows; an index outside a phase's 1 000 000-slot window, or an unknown phase, throws `RangeError`; tenants
+  alternate (two tenants, each with its own token, doctor and patient); conflict-heavy iterations fall on
+  `CONFLICT_KEYS` keys across both tenants, on the grid, with different slots per phase; `classifyCreate` → `created`
+  only for 201, `expected_conflict` only for `409 SLOT_UNAVAILABLE` in a workload that expects conflicts, else
+  `unexpected`; `classifyCancel` → `cancelled` only for 200.
+- **RED** (one test at a time, each after a stub that compiles):
+  - `node --test perf/lib/` → first a pre-RED (module missing, `✖ perf/lib/workload.test.js 'test failed'`), then
+    `actual: 0, expected: 900000` (stub returned one fixed slot).
+  - phase windows: `2068-07-08T15:45:00.000Z must be before 2040-01-01T00:00:00.000Z` (one shared base).
+  - window guard: `Missing expected exception (RangeError).`
+  - tenants: pre-RED `does not provide an export named 'tenantFor'`, then `Expected "actual" to be strictly unequal to: ''`.
+  - conflict keys: `CONFLICT_KEYS=0 should be a small set`. The second conflict test (*warm-up and measured runs contend
+    for different slots*) **passed vacuously** against the stub (`CONFLICT_KEYS = 0` → empty array → `every` is true);
+    its real RED is the mutation row "`conflictTarget` ignores the phase".
+  - `classifyCreate`: `actual: 'created', expected: 'expected_conflict'`; `classifyCancel`: `AssertionError … status 0`.
+- **GREEN:** `ℹ tests 8 · ℹ pass 8 · ℹ fail 0` after each step's minimum code.
+- **Measured-driven change:** the first smoke run (8 VUs, 8 keys) produced 39 conflicts for 11 086 creates on Node: the
+  round-robin key choice gave each VU its own key. `CONFLICT_KEYS` went from 8 to 4, so 32 VUs put ~8 on each slot; the
+  final runs saw 251 825 (Node) and 178 612 (Go) expected 409s.
+- **Trade-offs:** the k6 side (`perf/lib/k6-common.js`, the two scripts) has no unit tests of its own: it imports the
+  tested rules and is exercised by real runs and by the two k6 mutation rows (repeated slots → exit 99; cross-tenant
+  cancel → exit 99).
+
+### M8 – Results summarizer (`perf/lib/summary.js`)
+
+- **Expected behavior:** `parseRunEnv` reads `key=value` lines with numbers as numbers; `summaryRow` takes RPS,
+  p50/p95/p99 and outcome counts from the measured k6 summary and CPU cores from the run's CPU seconds ÷ k6 wall time;
+  `integrityProblems` compares k6's counts with PostgreSQL's rows (distinct: scheduled rows = all bookings; conflict:
+  cancelled rows = all cancellations, nothing left scheduled) and flags unexpected errors, a non-zero k6 exit and server
+  error lines; `sampleStats` gives mean/max DB CPU and peak connections/lock waits (nulls with no samples);
+  `topWaitEvents` sums wait events over samples; `renderMarkdown` renders the four tables.
+- **RED:** pre-RED `ERR_MODULE_NOT_FOUND … summary.js`; then `actual: {}` / `actual: undefined` (parse + row),
+  three failing `integrityProblems` tests against a stub returning `[]`, two failing `sampleStats` tests, the render
+  test against `''`, and the render + `topWaitEvents` tests when sessions and wait events were added.
+- **GREEN:** `ℹ tests 17 · ℹ pass 17 · ℹ fail 0` (`cd perf && npm test`, also a CI step now).
+- **Trade-offs:** `perf/summarize.js` (file reading) and `perf/run.sh` (containers, processes, sampling) are verified by
+  running them, not by unit tests; `shellcheck perf/run.sh` is clean.
+
+### M8 – Defect found by the conflict-heavy run: Node discarded a pooled connection on every expected 409
+
+- **Observed (before the fix):** `perf/run.sh all all` (21:50Z) → `ERROR: node × conflict-heavy warm-up: k6 exited 99`;
+  k6 console `unexpected create response: status=500 … INTERNAL_ERROR`; server log `connect EADDRNOTAVAIL 127.0.0.1:32778`
+  (787 error lines); `netstat` → `16241 127.0.0.1.* -> 127.0.0.1.32778` in `TIME_WAIT`. pg-pool 3.14.0 `pool.query()` calls
+  `client.release(err)`, and `_release` removes a client released with an error (`if (err || this.ending || …) … this._remove(client`).
+- **Expected behavior:** an error the server reports with severity `ERROR` (the session stays usable) returns the client to
+  the pool; `FATAL` errors and network failures still discard it.
+- **RED** (integration, `tests/integration/pool-connection-reuse.test.ts`, pool `max: 1`): pre-RED `TypeError:
+  reusingPoolQueries is not a function`; with a stub that returns the plain pool: `AssertionError: expected 300 to be 299`
+  (the backend pid changed after one `SlotUnavailableError`). The right failure: the connection was replaced.
+- **GREEN:** `reusingPoolQueries(pool)` in `src/infrastructure/postgres-pool.ts` (checkout, query, `release()` or
+  `release(err)` by `DatabaseError` + `severity === 'ERROR'`); `Queryable` narrowed to the one `query(text, values)` call the
+  repository makes, which `pg.Pool`, `pg.PoolClient` and the wrapper all satisfy → `Tests  1 passed (1)`.
+- **Characterization:** *a FATAL error (`pg_terminate_backend(pg_backend_pid())`, `57P01`) still discards the client, and the
+  pool recovers* passed first run; its RED comes from two mutation rows (always keep; keep on any `DatabaseError`).
+- **E2E RED** (`tests/e2e/connection-reuse.test.ts`): the first version compared `backend_start` with a timestamp and
+  **passed against the unfixed server** — wrong test: the discarded connection is not replaced until the next request, so
+  nothing new was visible. Rewritten to compare the other backends' pids before and after 20 sequential 409s:
+  `AssertionError: expected [] to deeply equal [ 407 ]` (the server's connection was gone). Wiring
+  `reusingPoolQueries(pool)` in `src/http/server.ts` → `Tests  1 passed (1)`.
+- **After the fix:** Node gate `typecheck`/`lint` exit 0, `Tests  171 passed (171)` unit, `38 passed (38)` integration,
+  `27 passed (27)` E2E; conformance `107 passed (107)` on Node and on Go; `test:coverage:all` `Tests  236 passed (236)`,
+  Statements 91.02% (294/323). Every final perf run opened exactly 10 database sessions.
+- **Trade-offs:** the wrapper checks out a client per query, which `pool.query()` also did. Go never had the problem (pgx
+  keeps the connection after a `PgError`; 10 sessions per run).
+
+### M8 gate
+
+- **Commands:** `perf/run.sh all all` (2026-12-05 22:01:43Z – 22:04:42Z) → every k6 run `✓ 'count==0' count=0`, script
+  `run_exit=0`; `node perf/summarize.js` → `sum_exit=0`, every row `Integrity OK`, `Unexpected errors 0`, `DB sessions
+  opened 10`. Diagnostic `RESULTS_TAG=diag-async-commit POSTGRES_ARGS="-c synchronous_commit=off" perf/run.sh all
+  distinct-slots` → `run_exit=0`. `cd perf && npm test` → `ℹ pass 17`. `actionlint` exit 0 (CI gained the perf-helper step).
+- **Result tables:** [performance.md §4](performance.md#4-results-final-run-2026-12-05-220143z--220442z).

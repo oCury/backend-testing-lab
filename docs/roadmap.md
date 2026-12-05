@@ -14,7 +14,7 @@ milestone is done only when its gate was **executed** and the output recorded, n
 | M5 | Fastify HTTP API, test auth adapter, error mapping, E2E | HTTP component + E2E suites green; E2E boundary documented | Done (2026-12-05, Node) |
 | M6 | Go implementation + `conformance/` suite | Go unit + integration (`-tags=integration`) + `-race` green; conformance suite green against **both** servers | Done (2026-12-05): **M6a** Go domain, application, contract suite, PostgreSQL adapter, isolation, concurrency; **M6b** Go HTTP server (`cmd/api`, `internal/httpapi`, `internal/server`), Go E2E, `conformance/` (107 tests green on Node and on Go) |
 | M7 | GitHub Actions CI + README completion | `actionlint` passes; every CI command green in a fresh `git clone` with empty caches (commands + counts recorded in [verification.md](verification.md)); link to the first green remote run recorded once the author pushes | Done locally (2026-12-05): `.github/workflows/ci.yml` (jobs `node`, `go`, `conformance` matrix node/go), `actionlint` 1.7.12 exit 0. Clean clone of `450f79b` with empty npm/Go caches, all 21 steps exit 0: Node 171 unit + 36 integration + 26 E2E (233, coverage of `src/` 90.73% statements), Go `golangci-lint` `0 issues.`, 303 tests + subtests pass with `-tags=integration`, `-race` clean, conformance 107/107 on Node and 107/107 on Go. dbmate verified on linux-x64. **Remote GitHub Actions run: pending a push by the author** (agents may not push), so no link yet |
-| M8 | k6 performance exercise, both servers | Report with hardware, config, p50/p95/p99, RPS, expected vs unexpected errors, bottlenecks | Not started |
+| M8 | k6 performance exercise, both servers | Report with hardware, config, p50/p95/p99, RPS, expected vs unexpected errors, bottlenecks | Done (2026-12-05): `perf/` (k6 `distinct-slots` + `conflict-heavy`, `run.sh`, `summarize.js`, unit-tested helpers); 4 measured runs (32 VUs, 10 s warm-up + 30 s) on fresh PostgreSQL 16 containers, **0 unexpected errors**, k6 counts cross-checked against the database; report in [performance.md](performance.md). The first run found a Node defect (pg-pool discarded a connection on every expected 409 → port exhaustion → 500), fixed test-first |
 
 ## Prerequisites per milestone
 
@@ -24,7 +24,7 @@ milestone is done only when its gate was **executed** and the output recorded, n
 | M3 | Docker daemon | OrbStack running (verified at M3: Testcontainers started `postgres:16-alpine` on random ports) |
 | M6 | Go ≥ 1.22 (routing patterns) | Go 1.27.4 (Homebrew), `go.mod` says `go 1.27`; golangci-lint 2.15.0 (Homebrew) |
 | M7 | actionlint (validate the workflow) | 1.7.12 (Homebrew), with shellcheck 0.12.0 |
-| M8 | k6 | v2.4.0 installed (checked at M7, not used yet) |
+| M8 | k6 | v2.4.0 (Homebrew), used by `perf/run.sh` |
 
 ## Decisions D1–D3 (recommendations adopted as defaults on 2026-12-05 for the autonomous build; the author may revert)
 

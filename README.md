@@ -28,7 +28,7 @@ The domain is intentionally small. The project is about **correctness you can pr
 | M6a | Done (Go): domain, application service, test doubles, repository contract suite on the fake and on PostgreSQL 16 (pgx/v5), shared migrations via dbmate's Go library, tenant isolation, naive + barrier-coordinated concurrency, 13 Go mutation checks, golangci-lint. |
 | M6b | Done (Go + both): `net/http` server (`cmd/api`, `internal/httpapi`, `internal/server`) with the same configuration as Node, HTTP component tests (`httptest.NewRecorder`), E2E against PostgreSQL 16 (in-process and the built binary), and the shared black-box `conformance/` suite: 107 tests green against **both** servers. |
 | M7 | Done locally: GitHub Actions workflow ([`.github/workflows/ci.yml`](.github/workflows/ci.yml), validated with actionlint) and every suite run green from a fresh `git clone` with empty npm and Go caches ([verification](docs/verification.md)). **A remote GitHub Actions run is pending**: the author has to push the repository (agents may not `git push`). |
-| M8 | Not started (k6). See [roadmap](docs/roadmap.md). |
+| M8 | Done: k6 workloads (distinct slots, conflict-heavy) against both servers, 0 unexpected errors; hardware, config, p50/p95/p99, RPS and bottlenecks in [performance](docs/performance.md). It found and fixed a Node pool defect (a connection discarded on every 409). |
 
 ## Architecture at a glance
 
@@ -60,7 +60,7 @@ application code, prevents double-booking. Details: [architecture](docs/architec
 5. [Testing strategy](docs/testing-strategy.md): levels, test doubles, concurrency proofs, what coverage does not prove.
 6. [Architecture Decision Records](docs/adr/README.md): ten decisions, each with alternatives and a 30-second interview answer.
 7. [Interview guide](docs/interview-guide.md): the spec's questions plus the follow-ups interviewers ask.
-8. [Glossary](docs/glossary.md) · [Roadmap](docs/roadmap.md) · [TDD log](docs/tdd-log.md) · [Verification (clean clone)](docs/verification.md)
+8. [Glossary](docs/glossary.md) · [Roadmap](docs/roadmap.md) · [TDD log](docs/tdd-log.md) · [Verification (clean clone)](docs/verification.md) · [Performance (k6)](docs/performance.md)
 
 ## Stack
 
@@ -79,6 +79,7 @@ application code, prevents double-booking. Details: [architecture](docs/architec
   Testcontainers starts `postgres:16-alpine` on a random port; nothing ever connects to a local PostgreSQL on 5432.
 - Go 1.27 (`go/go.mod`; built and tested with 1.27.4) and, for linting, golangci-lint 2.x (`brew install golangci-lint`; CI pins v2.15.0)
 - Optional: [actionlint](https://github.com/rhysd/actionlint) to validate the workflow (`brew install actionlint`)
+- Optional: [k6](https://k6.io) for the performance exercise (`brew install k6`; run with v2.4.0)
 
 ## Setup (Node.js)
 
@@ -137,6 +138,19 @@ cd conformance
 npm ci
 npm run conformance:node     # TARGET=node
 npm run conformance:go       # TARGET=go: builds ./cmd/api first
+```
+
+## Performance (k6)
+
+`perf/run.sh` starts a fresh PostgreSQL 16 container per server × workload, migrates it, starts the server in test
+mode, runs a k6 warm-up and a measured run, and samples CPU, connections and wait events. Two workloads: distinct
+slots (successful booking throughput) and conflict-heavy (32 VUs racing for 4 slots; expected 409s counted apart from
+unexpected errors). Results, hardware and bottlenecks: [docs/performance.md](docs/performance.md).
+
+```bash
+(cd node && npm ci)          # the Node server and the dbmate binary
+perf/run.sh all all          # ~3 minutes; needs Docker, k6 and the Go toolchain
+node perf/summarize.js       # writes perf/results/summary.md, checks k6 counts against the database rows
 ```
 
 ## Running the API (Node.js or Go)
@@ -222,4 +236,6 @@ repository is local and agents may not push. The first remote run (and its link 
 - **Coverage blind spots:** the entry points (`node/src/http/main.ts`, `go/cmd/api`) run only in child
   processes, which v8 and `go test -cover` do not see; they are covered behaviorally by the process tests and
   the conformance suite.
-- **Performance (k6, M8)** is not measured yet. Synthetic data only; not a production healthcare system.
+- **Performance (k6, M8)** was measured on one laptop with client, servers and PostgreSQL co-located, 30 s per run,
+  untuned PostgreSQL in a VM ([performance](docs/performance.md) §6): a comparison under identical conditions, not a
+  capacity figure. Synthetic data only; not a production healthcare system.

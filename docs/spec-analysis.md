@@ -100,7 +100,7 @@ email delivery, billing, UI, production deployment. Each has a documented evolut
 | golangci-lint | not checked | Needed at M6. | 2.15.0 (Homebrew); CI pins v2.15.0 (its release binary is built with go1.27.0). |
 | actionlint, shellcheck | not checked | Needed at M7. | actionlint 1.7.12, shellcheck 0.12.0 (Homebrew). |
 | psql | 16.15 (Homebrew) | Optional, useful for manual inspection only. Tests never use the local server. | Unchanged; never used by tests. |
-| k6 | not checked | Needed at M8. | v2.4.0 installed (not used yet). |
+| k6 | not checked | Needed at M8. | v2.4.0 installed; used at M8 (`perf/run.sh`, [performance](performance.md)). |
 
 Not available to the autonomous build: `git push` and GitHub repository creation, so the first remote
 GitHub Actions run waits for the author ([verification](verification.md)).

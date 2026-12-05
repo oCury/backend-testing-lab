@@ -32,7 +32,7 @@ Dependencies point **inward only**. The domain knows nothing about the outside w
 | **Domain** | `Appointment` entity, `AppointmentStatus`, state transitions, domain errors, slot/time rules | nothing project-external | HTTP framework, DB driver, logger, env |
 | **Application** | `AppointmentService` (use cases: create, get, listForDoctor, cancel), port interfaces | domain | HTTP framework, DB driver |
 | **Infrastructure** | `PostgresAppointmentRepository`, migration runner, notifier adapters, system clock | application ports, domain, `pg` / `pgx` | HTTP framework |
-| **HTTP** | routes/handlers, request validation, auth adapter, error → status mapping, config, composition root | application, domain, infrastructure (composition root only) | DB driver directly (ESLint `no-restricted-imports`; the pool comes from `infrastructure/postgres-pool.ts`) |
+| **HTTP** | routes/handlers, request validation, auth adapter, error → status mapping, config, composition root | application, domain, infrastructure (composition root only) | DB driver directly (ESLint `no-restricted-imports`; the pool and `reusingPoolQueries(pool)` come from `infrastructure/postgres-pool.ts`) |
 
 **Why ports belong to the application layer:** the service *declares* what it needs
 ("something that can persist an appointment"), and infrastructure *provides* it. That is
@@ -225,7 +225,9 @@ backend-testing-lab/
     go.mod  go.sum  .golangci.yml   # golangci-lint: depguard enforces the dependency rule
   conformance/                # black-box HTTP suite run against both servers (ADR-0001, M6b): own package.json,
                               #   support/ (container + dbmate, server process, fetch client), tests/; TARGET=node|go
-  perf/                       # k6 scripts (M8; not created yet)
+  perf/                       # k6 (M8): distinct-slots.js, conflict-heavy.js, lib/ (pure workload + summary helpers,
+                              #   node --test), run.sh (container + server + warm-up + measured run), summarize.js;
+                              #   results/ is git-ignored except summary.md (docs/performance.md)
   docs/                       # spec, contract, architecture, testing strategy, ADRs, TDD log, verification
   .github/workflows/ci.yml    # GitHub Actions (M7): node, go and conformance (matrix node/go) jobs
   README.md

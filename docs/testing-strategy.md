@@ -286,12 +286,19 @@ npm run typecheck
 ```
 
 ```bash
+# Performance (M8; Docker + k6 + `npm ci` in node/ + Go toolchain; docs/performance.md)
+perf/run.sh all all        # node|go × distinct-slots|conflict-heavy, fresh PostgreSQL 16 container per run
+node perf/summarize.js     # perf/results/summary.md; exit 1 if k6 counts and database rows disagree
+cd perf && npm test        # node --test of the workload and summary helpers (also a CI step)
+```
+
+```bash
 # Workflow (repository root)
 actionlint                 # validates .github/workflows/ci.yml (uses shellcheck for run: scripts when installed)
 ```
 
 CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) runs the commands above in three jobs:
-`node` (`npm ci`, typecheck, lint, `test:unit`, `test:coverage`, `test:integration`, `test:e2e`,
+`node` (`npm ci`, typecheck, lint, `test:unit`, the `perf/lib` helper tests, `test:coverage`, `test:integration`, `test:e2e`,
 `test:coverage:all` with an lcov artifact), `go` (`go vet` with and without the integration tag,
 golangci-lint v2.15.0, unit, `-tags=integration`, `-race -tags=integration`) and `conformance`
 (matrix `node`/`go`). `ubuntu-latest` runners ship with Docker, which Testcontainers uses directly.
