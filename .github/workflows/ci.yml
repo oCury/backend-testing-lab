@@ -37,6 +37,9 @@ jobs:
       - run: npm run lint
       - name: Unit tests (no Docker)
         run: npm run test:unit
+      - name: k6 workload and summary helpers (perf/lib, node --test; k6 itself is not run in CI)
+        working-directory: perf
+        run: npm test
       - name: Unit coverage thresholds (domain + application, 80%)
         run: npm run test:coverage
       - name: Integration tests (Testcontainers PostgreSQL 16)

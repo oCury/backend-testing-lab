@@ -7,6 +7,7 @@ dist/
 !.env.example
 .DS_Store
 /go/bin/
-perf/results/*.json
+perf/results/*
+!perf/results/summary.md
 /go/cover.out
 /go/*.coverprofile

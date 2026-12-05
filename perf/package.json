@@ -1,0 +1,10 @@
+{
+  "name": "backend-testing-lab-perf",
+  "private": true,
+  "type": "module",
+  "description": "k6 workloads (M8). The k6 scripts run under k6; only lib/*.test.js runs under Node.",
+  "scripts": {
+    "test": "node --test lib/",
+    "perf": "./run.sh"
+  }
+}
