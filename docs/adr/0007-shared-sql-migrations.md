@@ -1,6 +1,6 @@
 # ADR-0007: One set of plain-SQL migrations, shared by both implementations
 
-- **Status:** Accepted (directory and format). Tool choice: **proposed, verify at M3**.
+- **Status:** Accepted (directory and format). Tool choice: **dbmate, accepted for Node at M3** (verified on macOS arm64, see below); Go library and CI runner still to verify at M6/M7.
 - **Date:** 2026-12-05
 
 ## Context
@@ -21,6 +21,16 @@ integration tests run the **same** migrations (no schema built only inside test 
   and as a Go library. One tool and one tracking table for both stacks.
 - Verification gate at M3 before adopting: confirm the Go library API and that the npm package runs
   on macOS arm64 and the CI runner. If either fails, fall back to the option below.
+
+## Verification (M3, 2026-12-05)
+
+- `npm install --save-exact -D dbmate@2.38.2` installs the `@dbmate/darwin-arm64` binary; `npx dbmate --version` → `dbmate version 2.38.2`.
+- The npm package has no JS migration API. Its only export is `resolveBinary()`, so the integration helper
+  (`node/tests/integration/support/postgres.ts`) runs the binary with `execFile`: `--url <container uri>?sslmode=disable
+  --migrations-dir ../db/migrations --no-dump-schema migrate`. `sslmode=disable` is needed because dbmate's `pq` driver defaults to TLS.
+- Integration tests prove the files apply (`schema_migrations` has one version, `pg_indexes` shows the partial index)
+  and that `rollback` followed by `migrate` works.
+- The fallback (tiny runners) was **not** needed. The Go side (library API or the same binary) is checked at M6.
 
 ## Alternatives considered
 

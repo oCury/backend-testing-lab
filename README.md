@@ -22,7 +22,8 @@ The domain is intentionally small. The project is about **correctness you can pr
 | Milestone | State |
 |---|---|
 | M0–M2 | Done: Node scaffold, domain, application service, test doubles, repository contract suite (fake). |
-| M3–M8 | Not started. See [roadmap](docs/roadmap.md). |
+| M3 | Done: shared `db/migrations` (dbmate), PostgreSQL adapter, Testcontainers PostgreSQL 16, contract suite on PostgreSQL. |
+| M4–M8 | Not started. See [roadmap](docs/roadmap.md). |
 
 ## Documentation (reading order)
 
@@ -61,7 +62,14 @@ npm run test:unit    # domain + application + contract suite on the in-memory fa
 npm run test:coverage
 npm run typecheck
 npm run lint
+
+# Docker required (Testcontainers starts postgres:16-alpine on a random port; never touches a local 5432)
+npm run test:integration   # applies db/migrations with dbmate, then runs the PostgreSQL adapter + contract suite
+npm run test:coverage:all  # unit + integration, v8 coverage of all of src/
 ```
 
-`npm run test:integration` and `npm run test:e2e` need Docker and arrive with M3 and M5. Example
-requests will be added with the HTTP API (M5).
+Migrations live in `db/migrations` (plain SQL, shared by both implementations) and are applied with
+[dbmate](https://github.com/amacneil/dbmate), installed as an npm dev dependency:
+`npx dbmate --url "postgres://…?sslmode=disable" --migrations-dir ../db/migrations migrate`.
+
+`npm run test:e2e` arrives with M5, together with example requests for the HTTP API.

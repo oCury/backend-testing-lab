@@ -34,6 +34,9 @@ on the behavior), not because of a typo, missing import, or compile error. A com
 | 2026-12-05 | Node domain: `scheduledAt <= now` → `scheduledAt < now` | `BR2: rejects a scheduled_at equal to the clock's now` (`Tests  1 failed \| 11 passed (12)`) | Yes, `Tests  12 passed (12)` |
 | 2026-12-05 | Node service: call `requestConfirmation` **before** `repository.create` | `requests exactly one confirmation, and only after the appointment is persisted` + `BR8: requests no confirmation when the repository rejects the insert` (`Tests  2 failed \| 2 passed (4)`) | Yes, `Tests  4 passed (4)` |
 | 2026-12-05 | Node in-memory fake: `findById` ignores `tenantId` (`row ?? null`) | contract `returns null for another tenant's appointment` + service `BR7: throws AppointmentNotFoundError for another tenant's appointment` (`Tests  2 failed \| 46 passed (48)`) | Yes, `Tests  48 passed (48)` |
+| 2026-12-05 | Node migration: down section `DROP TABLE appointments;` → `SELECT 1;` | `rolls back with the down migration and re-applies cleanly with migrate` (`relation "appointments" already exists (42P07)`, `Tests  1 failed \| 5 passed (6)`) | Yes, `Tests  6 passed (6)` |
+| 2026-12-05 | Node PG adapter: remove `ORDER BY scheduled_at ASC` from the doctor schedule | **Survived** the contract (`Tests  2 passed \| 14 skipped (16)`); killed by the new `orders the doctor schedule by ORDER BY, not by whatever plan the database picks` (`Tests  1 failed \| 20 passed (21)`) | Yes, `Tests  21 passed (21)` |
+| 2026-12-05 | Node row mapper: drop the unknown-status guard, cast `row.status` | `rejects a status the domain does not know instead of casting it` (`Tests  1 failed \| 1 passed (2)`) | Yes, `Tests  2 passed (2)` |
 
 ## Entries
 
@@ -491,3 +494,125 @@ and an inline stub repository whose `create` always rejects.
   `ports.ts`: type-only modules).
 - Diagnostic only (testing-strategy §8): coverage says these lines ran, the assertions above say what
   they must do.
+
+---
+
+## M3 – Shared migrations (dbmate), Testcontainers lifecycle, PostgreSQL adapter
+
+All commands run from `node/`. `P` = `npx vitest run --project integration tests/integration/postgres-appointment-repository.test.ts`;
+`SCH` = `npx vitest run --project integration tests/integration/schema.test.ts`. Every integration run starts
+its own `postgres:16-alpine` container through `@testcontainers/postgresql` on a random host port.
+
+### Infra (D3 / ADR-0007) – dbmate 2.38.2 runs on this Mac and applies `db/migrations` to a Testcontainers PostgreSQL
+
+- **Expected behavior:** the integration helper starts PostgreSQL 16, waits through the module's
+  log + port wait strategy (no `sleep`), takes the **dynamic** URI, runs the npm `dbmate` binary
+  (`resolveBinary()` → `--url <uri>?sslmode=disable --migrations-dir ../db/migrations --no-dump-schema migrate`),
+  truncates before each test, and closes the pool before stopping the container (`try/finally`).
+- **Verification of the tool:** `npm install --save-exact -D dbmate@2.38.2` → `npx dbmate --version` →
+  `dbmate version 2.38.2`; `node_modules/@dbmate/` contains `darwin-arm64`.
+- **RED**
+  - Command: `SCH` with an empty `db/migrations/`
+  - Observed failure (excerpt): `FAIL … schema applied from db/migrations by dbmate …` ·
+    `Error: Command failed: …/node_modules/@dbmate/darwin-arm64/bin/dbmate --url postgres://test:test@localhost:32769/test?sslmode=disable --migrations-dir …/db/migrations --no-dump-schema migrate` ·
+    `Error: no migration files found` · `Tests  5 skipped (5)`
+  - Why this is the *right* failure: Docker, Testcontainers, the dynamic port (32769) and the dbmate
+    binary all worked. The only missing thing was the migration itself.
+- **GREEN**
+  - Minimum implementation: `npx dbmate --migrations-dir db/migrations new create_appointments` →
+    `db/migrations/20261205200623_create_appointments.sql`. The `-- migrate:up` section is exactly
+    architecture §5 (table, `CHECK`, partial unique index). The `-- migrate:down` section is `DROP TABLE appointments`.
+  - Command + result: `SCH` → `Tests  5 passed (5)`. The 5 tests: host port ≠ 5432 and matches the URI;
+    one version in `schema_migrations`; `pg_indexes.indexdef` equals
+    `CREATE UNIQUE INDEX unique_active_appointment ON public.appointments USING btree (tenant_id, doctor_id, scheduled_at) WHERE ((status)::text = 'scheduled'::text)`;
+    a raw second active insert raises `23505` on `unique_active_appointment`; status `'pending'` raises `23514`.
+- **Down migration** (characterization: it passed on the first run, so its RED comes from a mutation)
+  - Test: `rolls back with the down migration and re-applies cleanly with migrate` → `SCH` → `Tests  6 passed (6)`.
+  - Mutation `DROP TABLE appointments;` → `SELECT 1;`: `× rolls back with the down migration …` ·
+    `Error: pq: relation "appointments" already exists (42P07)` · `Tests  1 failed | 5 passed (6)`. Restored.
+- **Trade-offs / open questions:** dbmate is a Go binary distributed through npm, so the tests call it
+  with `execFile` rather than through a JS API. The package's only export is `resolveBinary()`. The Go library
+  check is still pending for M6. `sslmode=disable` is required because dbmate's `pq` driver
+  defaults to TLS, which the test container does not offer.
+
+### Contract on PostgreSQL – skeleton adapter: all 16 contract tests fail
+
+- **RED**
+  - Command: `P` (adapter whose four methods reject with `not implemented`)
+  - Observed failure (excerpt): 16 × (`× returns a created appointment by id …`, `× rejects a second active appointment …`,
+    `× releases the slot …`, …) · `Error: not implemented: create 070a4856-…` · `Tests  16 failed (16)`
+  - Why this is the *right* failure: the suite, container and migrations work. The adapter has no behavior yet.
+
+### BR3 / BR4 – `create` + `findById` on PostgreSQL; only `unique_active_appointment` maps to `SlotUnavailableError`
+
+- **Expected behavior:** round trip field for field; unknown id and other tenant → `null`; second active
+  row in (tenant, doctor, slot) → `SlotUnavailableError`; other tenant / other doctor → accepted;
+  duplicate primary key → an error that is **not** `SlotUnavailableError`.
+- **GREEN 1** (plain `INSERT` + tenant-scoped `SELECT … WHERE id = $1 AND tenant_id = $2`, no error mapping)
+  - Command: `P -t 'create and findById|unique active slot'`
+  - Result (this is the RED for the mapping): `× rejects a second active appointment for the same tenant, doctor and slot with SlotUnavailableError` ·
+    `AssertionError: expected error: duplicate key value violates uniqu… { …(15) } to be an instance of SlotUnavailableError` ·
+    `Tests  1 failed | 6 passed | 9 skipped (16)`
+  - Why this is the *right* failure: PostgreSQL enforced BR3 (raw `23505`). The adapter did not yet
+    translate it into the domain error. The duplicate-PK test already passed, because a raw `DatabaseError` is not a slot conflict.
+- **GREEN 2**
+  - Minimum implementation: `catch` → `error instanceof pg.DatabaseError && code === '23505' && constraint === 'unique_active_appointment'`
+    → `new SlotUnavailableError()`, otherwise rethrow the original error.
+  - Command + result: `P -t 'create and findById|unique active slot'` → `Tests  7 passed | 9 skipped (16)`
+- **REFACTOR:** row → entity mapping moved to `src/infrastructure/appointment-row.ts`, with one shared column list.
+
+### `listScheduledForDoctor` on PostgreSQL – filter + ascending order
+
+- **RED:** the skeleton run above (`Error: not implemented: listScheduledForDoctor …`).
+- **GREEN**
+  - Minimum implementation: `WHERE tenant_id = $1 AND doctor_id = $2 AND status = 'scheduled' ORDER BY scheduled_at ASC`.
+  - Command + result: `P -t 'listScheduledForDoctor'` → `Tests  2 passed | 14 skipped (16)`
+- **Surviving mutant, then killed:** removing `ORDER BY` still passed (`Tests  2 passed | 14 skipped (16)`). On a
+  table this small the planner reads through the partial index, which already returns rows sorted.
+  Ordering only held by accident of the plan. New PostgreSQL-only test
+  `orders the doctor schedule by ORDER BY, not by whatever plan the database picks` turns off
+  index, bitmap and index-only scans on a dedicated client. With the mutant:
+  `× orders the doctor schedule by ORDER BY …` ·
+  `AssertionError: expected [ '2030-01-15T16:00:00.000Z', …(2) ] to deeply equal [ '2030-01-15T09:00:00.000Z', …(2) ]` ·
+  `Tests  1 failed | 20 passed (21)`. Restored → `Tests  21 passed (21)`.
+
+### BR5 / BR6 – `cancelIfScheduled` as one compare-and-set `UPDATE … RETURNING`, then a tenant-scoped read
+
+- **Expected behavior:** contract cancel group (7 tests): `cancelled`, `already_cancelled`, `not_cancellable`
+  (row unchanged), `not_found` for unknown id and for another tenant (row unchanged), slot release with a
+  new id and both rows kept (BR6), a `cancelled` row never occupies a slot.
+- **RED:** the skeleton run above (`Error: not implemented: cancelIfScheduled …`).
+- **GREEN**
+  - Minimum implementation: `UPDATE appointments SET status = 'cancelled' WHERE id = $1 AND tenant_id = $2 AND status = 'scheduled' RETURNING …`.
+    With no row returned, `findById(tenantId, id)` decides: `null` → `not_found`, `cancelled` → `already_cancelled`,
+    `completed` → `not_cancellable`. Exhaustive `switch`; `scheduled` there is unreachable and throws.
+  - Command + result: `P` → `Tests  16 passed (16)` (whole contract on PostgreSQL).
+- **REFACTOR:** none.
+
+### PostgreSQL-only checklist (testing-strategy §5) – characterization tests
+
+Each of these passed on its first run, because the behavior already existed (in PostgreSQL itself or in code driven
+by the contract). They are kept because they pin facts the adapter depends on, and the mutation checks in M4 show each can fail.
+- `round-trips a TIMESTAMPTZ with a non-zero millisecond component exactly` (`…14:00:00.123Z` in and out).
+- `returns the same instant whatever the session time zone is` (`SET TIME ZONE 'America/Sao_Paulo'`).
+- `maps 23505 on unique_active_appointment to SlotUnavailableError`.
+- `lets a duplicate PRIMARY KEY (23505 on appointments_pkey) propagate unchanged, not as a slot conflict`.
+- Command + result: `P` → `Tests  21 passed (21)`.
+
+### Storage boundary – an unknown `status` from a row is rejected, not cast
+
+- The guard in `toAppointment` was written with the adapter, before its test. That is a TDD slip, recorded honestly.
+  Test `tests/unit/infrastructure/appointment-row.test.ts` › `rejects a status the domain does not know instead of casting it`.
+- **RED (by removing the guard and casting):** `npx vitest run --project unit tests/unit/infrastructure` →
+  `× rejects a status the domain does not know instead of casting it` · `AssertionError: expected [Function] to throw an error` ·
+  `Tests  1 failed | 1 passed (2)`.
+- **GREEN (guard restored):** `Tests  2 passed (2)`.
+
+### M3 gate
+
+- `npm run typecheck` → exit 0 · `npm run lint` → exit 0
+- `npm run test:unit` → `Test Files  4 passed (4)` · `Tests  50 passed (50)` (contract on the fake included)
+- `npm run test:integration` → `Test Files  2 passed (2)` · `Tests  27 passed (27)` (contract on PostgreSQL included)
+- `npm run test:coverage:all` (unit + integration, v8, `src/**`) → `Tests  77 passed (77)` ·
+  `Statements   : 98.8% ( 83/84 )` · `Branches     : 96.77% ( 30/31 )` · `Functions    : 100% ( 29/29 )` ·
+  `Lines        : 98.8% ( 83/84 )`. The uncovered line is the unreachable `scheduled` branch after a cancel `UPDATE` that matched no row.

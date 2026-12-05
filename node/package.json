@@ -13,15 +13,22 @@
     "test:e2e": "vitest run --project e2e",
     "test:coverage": "vitest run --project unit --coverage",
     "typecheck": "tsc --noEmit",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "test:coverage:all": "vitest run --project unit --project integration --coverage --coverage.include='src/**/*.ts'"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@testcontainers/postgresql": "12.2.2",
     "@types/node": "26.6.11",
+    "@types/pg": "8.23.1",
     "@vitest/coverage-v8": "5.1.2",
+    "dbmate": "2.38.2",
     "eslint": "10.16.0",
     "typescript": "6.0.3",
     "typescript-eslint": "8.74.0",
     "vitest": "5.1.2"
+  },
+  "dependencies": {
+    "pg": "8.23.1"
   }
 }

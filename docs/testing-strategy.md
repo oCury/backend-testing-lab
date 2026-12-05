@@ -195,6 +195,7 @@ npm run test:integration   # requires Docker
 npm run test:e2e           # requires Docker
 npm run typecheck && npm run lint
 npm run test:coverage      # unit project + v8 coverage of src/domain and src/application (80% thresholds)
+npm run test:coverage:all  # unit + integration projects, v8 coverage of all of src/ (requires Docker)
 
 # Go
 go test ./...                                  # unit

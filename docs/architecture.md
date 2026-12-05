@@ -193,6 +193,7 @@ backend-testing-lab/
     tests/{unit,integration,e2e}/
     tests/contract/           # repository contract suite, run on the fake (unit) and PostgreSQL (integration)
     tests/support/            # test doubles: in-memory fake, fixed clock, recording notifier/logger, fixtures
+    tests/integration/support/  # Testcontainers PostgreSQL 16 lifecycle + dbmate runner
     package.json  package-lock.json  tsconfig.json  vitest.config.ts  eslint.config.js  .nvmrc
   go/
     cmd/api/
