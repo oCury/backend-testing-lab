@@ -52,6 +52,16 @@ export default defineConfig(
     },
   },
   {
+    // The HTTP layer reaches the database only through infrastructure (createPostgresPool).
+    files: ['src/http/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        { patterns: [{ group: ['pg', 'pg-*'], message: 'The HTTP layer must not use the DB driver directly.' }] },
+      ],
+    },
+  },
+  {
     files: ['eslint.config.js'],
     extends: [tseslint.configs.disableTypeChecked],
   },
