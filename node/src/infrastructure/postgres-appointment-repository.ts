@@ -6,9 +6,12 @@ import { SlotUnavailableError } from '../domain/errors.ts';
 import type { AppointmentId, DoctorId, TenantId } from '../domain/ids.ts';
 import { APPOINTMENT_COLUMNS, type AppointmentRow, toAppointment } from './appointment-row.ts';
 
-// Anything that can run a parameterized query: a Pool, or a checked-out PoolClient inside a
-// transaction the caller controls (used by the barrier-coordinated concurrency test).
-export type Queryable = Pick<pg.Pool, 'query'> | Pick<pg.PoolClient, 'query'>;
+// The one call the repository makes: a parameterized query. A pg.Pool, a checked-out pg.PoolClient
+// inside a transaction the caller controls (the barrier-coordinated concurrency test), and the
+// composition root's reusingPoolQueries(pool) (postgres-pool.ts) all satisfy it.
+export interface Queryable {
+  query<R extends pg.QueryResultRow = pg.QueryResultRow>(text: string, values: unknown[]): Promise<pg.QueryResult<R>>;
+}
 
 const UNIQUE_VIOLATION = '23505';
 const UNIQUE_ACTIVE_APPOINTMENT = 'unique_active_appointment';

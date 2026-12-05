@@ -5,7 +5,7 @@ import { FixedClock, SystemClock } from '../infrastructure/clocks.ts';
 import { JsonLogger } from '../infrastructure/json-logger.ts';
 import { type InfoLogger, LoggingNotifier } from '../infrastructure/logging-notifier.ts';
 import { PostgresAppointmentRepository } from '../infrastructure/postgres-appointment-repository.ts';
-import { createPostgresPool } from '../infrastructure/postgres-pool.ts';
+import { createPostgresPool, reusingPoolQueries } from '../infrastructure/postgres-pool.ts';
 import { buildApp } from './app.ts';
 import { StaticTokenAuthAdapter } from './auth.ts';
 import type { AppConfig } from './config.ts';
@@ -30,7 +30,7 @@ export function composeServer(config: AppConfig, overrides: ServerOverrides = {}
   const pool = createPostgresPool(config.databaseUrl, logger);
   const clock: Clock = config.fixedNow ? new FixedClock(config.fixedNow) : new SystemClock();
   const service = new AppointmentService({
-    repository: new PostgresAppointmentRepository(pool),
+    repository: new PostgresAppointmentRepository(reusingPoolQueries(pool)),
     notifier: overrides.notifier ?? new LoggingNotifier(logger),
     clock,
     logger,
