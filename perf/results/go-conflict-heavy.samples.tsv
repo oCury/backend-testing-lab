@@ -1,0 +1,16 @@
+elapsed_s	db_cpu_pct	db_conn_active	db_conn_idle	db_lock_waits	db_wait_events
+1	106.05	6	4	3	Lock:transactionid=3;LWLock:WALWrite=2;IO:WALSync=1
+3	108.74	8	2	3	Lock:transactionid=3;CPU:running=3;IO:WALWrite=1;Client:ClientRead=1
+5	106.11	3	7	1	CPU:running=1;Lock:transactionid=1;IO:WALSync=1
+7	106.87	1	9	0	CPU:running=1
+9	102.97	0	10	0	
+11	106.02	8	2	5	Lock:transactionid=5;LWLock:WALWrite=2;IO:WALSync=1
+13	106.49	4	6	2	Lock:transactionid=2;IO:WALSync=1;LWLock:WALWrite=1
+15	70.11	4	6	2	Lock:transactionid=2;IO:WALSync=1;LWLock:WALWrite=1
+17	105.09	1	9	0	IO:WALSync=1
+19	113.72	7	3	5	Lock:transactionid=5;IO:WALSync=1;LWLock:WALWrite=1
+21	105.24	4	6	2	Lock:transactionid=2;CPU:running=1;IO:WALSync=1
+23	107.01	4	6	2	Lock:transactionid=2;IO:WALSync=1;LWLock:WALWrite=1
+25	101.94	7	3	4	Lock:transactionid=4;IO:WALSync=1;CPU:running=1;LWLock:WALWrite=1
+27	105.82	2	8	0	CPU:running=2
+29	103.46	4	6	2	Lock:transactionid=2;CPU:running=1;IO:WALSync=1

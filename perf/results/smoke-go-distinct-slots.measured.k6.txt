@@ -1,0 +1,40 @@
+
+
+  █ THRESHOLDS 
+
+    unexpected_errors
+    ✓ 'count==0' count=0
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......: 37459   9357.720013/s
+    checks_succeeded...: 100.00% 37459 out of 37459
+    checks_failed......: 0.00%   0 out of 37459
+
+    ✓ create: booked or an expected conflict
+
+    CUSTOM
+    bookings_created...............: 37459 9357.720013/s
+    create_201_duration............: avg=3.35ms min=2.49ms med=3.28ms p(90)=3.8ms  p(95)=4.08ms p(99)=5.09ms max=9.25ms  count=37459
+    expected_conflicts.............: 0     0/s
+    unexpected_errors..............: 0     0/s
+
+    HTTP
+    http_req_duration..............: avg=3.35ms min=2.49ms med=3.28ms p(90)=3.8ms  p(95)=4.08ms p(99)=5.09ms max=9.25ms  count=37459
+      { expected_response:true }...: avg=3.35ms min=2.49ms med=3.28ms p(90)=3.8ms  p(95)=4.08ms p(99)=5.09ms max=9.25ms  count=37459
+    http_req_failed................: 0.00% 0 out of 37459
+    http_reqs......................: 37459 9357.720013/s
+
+    EXECUTION
+    iteration_duration.............: avg=3.41ms min=2.52ms med=3.33ms p(90)=3.86ms p(95)=4.15ms p(99)=5.2ms  max=10.29ms count=37459
+    iterations.....................: 37459 9357.720013/s
+    vus............................: 32    min=32         max=32
+    vus_max........................: 32    min=32         max=32
+
+    NETWORK
+    data_received..................: 14 MB 3.5 MB/s
+    data_sent......................: 12 MB 3.0 MB/s
+
+
+

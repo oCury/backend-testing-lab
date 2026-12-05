@@ -1,7 +1,10 @@
 # Performance exercise (M8, FR10)
 
 > Measured, not asserted (testing-strategy §1). Every number below comes from a k6 run executed on
-> 2026-12-05 and saved under `perf/results/`; nothing is estimated, and there are no targets. One
+> 2026-12-05; nothing is estimated, and there are no targets. The small per-run artifacts (k6 summary
+> JSON and console output, `.samples.tsv`, `.run.env`) are committed under `perf/results/`; the server
+> logs (up to ~360 MB each) are not. Two passages rest on evidence that was **not** kept, and say so:
+> the earlier run of §4.5 and the failure evidence of §5 item 4. One
 > laptop ran the load generator, both servers and PostgreSQL, so read the numbers as a comparison under
 > identical conditions, not as capacity figures for a real deployment.
 
@@ -108,7 +111,10 @@ Each sample counts the measured database's active client backends by `wait_event
 ### 4.5 Repeatability
 
 The same four runs had been executed 6 minutes earlier (21:55:13Z – 21:58:13Z) with the same code and k6
-settings; the only difference was the sampler (it did not yet record wait events or sessions). RPS then:
+settings; the only difference was the sampler (it did not yet record wait events or sessions). RPS then
+(**no artifact of the earlier run survives**: a run writes `perf/results/<server>-<workload>.*`, so the
+final run replaced its files; the "earlier" column was copied from its output at the time and cannot be
+re-checked from the repository):
 
 | Server | Workload | RPS, earlier run | RPS, final run | p99 ms earlier → final |
 |---|---|---|---|---|
@@ -148,7 +154,10 @@ noisy). Differences of that size between Node and Go are **not** evidence that o
    (7388 vs 10227 RPS; create → 201 p50 5.23 vs 3.78 ms). **The cause was not investigated** (candidates
    would be pgx's prepared-statement round trips, logging, or scheduling across 10 Ps); it is recorded as an
    observation only.
-4. **A real defect found by this exercise, and fixed (Node).** The first conflict-heavy run against Node
+4. **A real defect found by this exercise, and fixed (Node).** (The failing run's files were replaced by
+   later runs with the same names, so the 787 / 16241 / `EADDRNOTAVAIL` figures below were read from its
+   output at the time and **cannot be re-checked from the repository**; the mutation-check figures can:
+   `perf/results/mut-no-reuse-node-conflict-heavy.*`.) The first conflict-heavy run against Node
    failed its warm-up: k6 saw `500 INTERNAL_ERROR`, the server log had 787 `"level":"error"` lines, and
    the ones inspected read `connect EADDRNOTAVAIL 127.0.0.1:32778` (thrown inside pg-pool's `connect`). `netstat` showed 16241 sockets in `TIME_WAIT` towards the
    database port. Cause: pg-pool's `pool.query()` passes the query error to `client.release(err)`, and
@@ -198,6 +207,7 @@ RESULTS_TAG=diag POSTGRES_ARGS="-c synchronous_commit=off" perf/run.sh all disti
 node --test perf/lib/          # unit tests of the workload and summary helpers (also in CI)
 ```
 
-Raw outputs per cell in `perf/results/` (git-ignored except `summary.md`): `<server>-<workload>.{warmup,measured}.json`
+Raw outputs per cell in `perf/results/`: `<server>-<workload>.{warmup,measured}.json`
 (k6 `--summary-export`), `.k6.txt` (k6 console), `.k6-time.txt`, `.samples.tsv`, `.run.env` (CPU seconds, row
-counts, sessions, k6 exit code), `.server.log`.
+counts, sessions, k6 exit code), all committed, and `.server.log` (git-ignored: hundreds of MB). A new run
+with the same tag overwrites the files of the previous one.

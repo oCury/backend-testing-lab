@@ -25,7 +25,7 @@ Status legend: **[P]** = proposed by Claude and adopted as the default on 2026-1
 |---|---|---|
 | `APP_ENV` | yes | `test` enables the two test-only settings below. Any other non-empty value (e.g. `production`) is a normal run. |
 | `PORT` | no (default `3000`) | TCP port, integer `0`–`65535`; `0` picks a free ephemeral port (E2E). The server listens on `0.0.0.0`. |
-| `DATABASE_URL` | yes | `postgres://` or `postgresql://` URL. Add `?sslmode=disable` for a local container (dbmate's driver defaults to TLS). |
+| `DATABASE_URL` | yes | `postgres://` or `postgresql://` URL that parses as a URL, with a numeric port `1`–`65535` when one is given and, when given, exactly one `sslmode` among libpq's `disable`, `allow`, `prefer`, `require`, `verify-ca`, `verify-full`. Checked at start-up (the pools connect lazily). Add `?sslmode=disable` for a local container (dbmate's driver defaults to TLS). Other query parameters are passed to the driver; one the Go driver (pgx) rejects is also reported as this configuration error, while node-postgres may ignore it: such parameters are outside the contract. |
 | `FIXED_NOW` | test mode only | RFC 3339 instant with an offset (e.g. `2030-01-15T13:00:00Z`): the clock always returns it. Unset in test mode → system clock. |
 | `TEST_AUTH_TOKENS` | test mode only | JSON object `{"<token>": "<tenant uuid>", …}`. Tokens are non-empty, without whitespace. Unset → no token is valid (every request is 401). |
 
@@ -35,6 +35,8 @@ Startup rules:
 - Any invalid value → the same, naming the variable. Error text never echoes `DATABASE_URL` (it may hold a password).
 - Outside test mode no other authentication adapter exists yet, so every request is `401` (fail closed, ADR-0003).
 - `SIGTERM` / `SIGINT`: stop accepting connections, finish in-flight requests, close the pool, exit `0`.
+  (Conformance holds a `POST /appointments` open mid-body across the signal: new connections are refused,
+  the in-flight request still gets its `201`, then the process exits `0`.)
 - Logs are JSON lines on stdout with at least `level` (lower case: `info`, `error`) and `msg`. Lines the
   conformance suite reads, identical on both servers:
   - `{"msg": "server listening", "port": <the real port>, …}` once listening (with `PORT=0`, the ephemeral port);
@@ -74,6 +76,10 @@ JSON field names are `snake_case`. Unknown fields in request bodies are rejected
    date must exist (no Feb 30), hour ≤ 23, minute and second ≤ 59 (no leap second), and the offset at
    most `±23:59`. Fraction digits are decimal fractions (`.5` = 500 ms). Anything else is
    `VALIDATION_FAILED`.
+5. The instant, once normalized to UTC, must fall in the years `0000`–`9999`, so the output format's
+   four-digit year always holds. `9999-12-31T23:30:00-23:45` (UTC `10000-01-01T23:15Z`) is
+   `VALIDATION_FAILED`; `9999-12-31T23:45:00Z` is the last bookable slot. This is part of schema
+   validation, so it is reported before the domain rules (§5 order).
 
 ## 3. Response envelope
 
@@ -142,8 +148,9 @@ not an error. Unbounded in the MVP (documented limitation).
 | `completed` | `409 INVALID_STATE_TRANSITION` | none |
 | missing / other tenant | `404 APPOINTMENT_NOT_FOUND` | none |
 
-Request body: none. The body is **ignored**: no body, `{}`, an empty or even invalid body are all
-accepted and change nothing.
+Request body: none. The body is **ignored**: no body, `{}`, an empty or even invalid body, of any size
+(the 1 MiB limit is `POST /appointments`'s only), are all accepted and change nothing. The server does
+not parse or buffer it.
 
 ## 5. Error catalogue
 

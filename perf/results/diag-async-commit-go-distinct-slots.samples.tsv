@@ -1,0 +1,16 @@
+elapsed_s	db_cpu_pct	db_conn_active	db_conn_idle	db_lock_waits	db_wait_events
+1	121.03	0	10	0	
+3	125.70	2	8	0	CPU:running=2
+5	129.96	1	9	0	CPU:running=1
+7	128.77	1	9	0	CPU:running=1
+9	127.95	1	9	0	CPU:running=1
+11	133.18	0	10	0	
+13	130.30	0	10	0	
+15	133.20	0	10	0	
+17	129.10	2	8	0	Client:ClientRead=1;CPU:running=1
+19	135.42	0	10	0	
+21	133.14	1	9	0	CPU:running=1
+23	132.15	0	10	0	
+25	132.52	0	10	0	
+27	130.49	1	9	0	CPU:running=1
+29	133.94	0	10	0	

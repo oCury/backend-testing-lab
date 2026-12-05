@@ -1,0 +1,44 @@
+
+
+  █ THRESHOLDS 
+
+    unexpected_errors
+    ✓ 'count==0' count=0
+
+
+  █ TOTAL RESULTS 
+
+    checks_total.......: 16713   8332.552245/s
+    checks_succeeded...: 100.00% 16713 out of 16713
+    checks_failed......: 0.00%   0 out of 16713
+
+    ✓ create: booked or an expected conflict
+    ✓ cancel: 200
+
+    CUSTOM
+    bookings_created...............: 1623   809.174433/s
+    cancel_200_duration............: avg=3.87ms min=700µs  med=3.8ms  p(90)=4.52ms p(95)=4.79ms p(99)=5.39ms max=7.36ms  count=1623 
+    cancellations..................: 1623   809.174433/s
+    create_201_duration............: avg=4.72ms min=3.16ms med=4.67ms p(90)=5.46ms p(95)=5.76ms p(99)=6.74ms max=11.47ms count=1623 
+    create_409_duration............: avg=3.64ms min=2.09ms med=3.49ms p(90)=4.54ms p(95)=4.96ms p(99)=5.93ms max=13.56ms count=13467
+    expected_conflicts.............: 13467  6714.203379/s
+    unexpected_errors..............: 0      0/s
+
+    HTTP
+    http_req_duration..............: avg=3.76ms min=700µs  med=3.6ms  p(90)=4.78ms p(95)=5.17ms p(99)=6.07ms max=13.56ms count=16713
+      { expected_response:true }...: avg=3.76ms min=700µs  med=3.6ms  p(90)=4.78ms p(95)=5.17ms p(99)=6.07ms max=13.56ms count=16713
+    http_req_failed................: 0.00%  0 out of 16713
+    http_reqs......................: 16713  8332.552245/s
+
+    EXECUTION
+    iteration_duration.............: avg=4.24ms min=2.16ms med=3.63ms p(90)=7.65ms p(95)=8.72ms p(99)=9.91ms max=19.53ms count=15090
+    iterations.....................: 15090  7523.377812/s
+    vus............................: 32     min=32         max=32
+    vus_max........................: 32     min=32         max=32
+
+    NETWORK
+    data_received..................: 4.8 MB 2.4 MB/s
+    data_sent......................: 5.1 MB 2.5 MB/s
+
+
+

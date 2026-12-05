@@ -26,7 +26,10 @@
 - **[Proposed] Slot grid:** `scheduled_at` must have minutes ∈ {0, 15, 30, 45} and zero seconds and
   milliseconds, otherwise `400 SCHEDULED_AT_NOT_ALIGNED`. The grid size is a named constant
   (`SLOT_MINUTES = 15`), not a magic number.
-- **Output:** always `YYYY-MM-DDTHH:mm:ss.sssZ` in UTC, in both implementations.
+- **Output:** always `YYYY-MM-DDTHH:mm:ss.sssZ` in UTC, in both implementations. To keep that true,
+  the UTC instant must fall in the years 0000–9999 (added after review, 2026-12-05): an offset can push
+  an accepted `9999-12-31` input into year 10000, which JavaScript printed as `+010000-…` and Go as
+  `10000-…`. Such input is `400 VALIDATION_FAILED` (behavioral-contract §2, timestamp rule 5).
 - **Clock:** the application clock (injected) decides "now", never the database's `now()`, so the
   rule is unit-testable and identical in both stacks.
 

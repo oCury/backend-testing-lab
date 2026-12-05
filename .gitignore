@@ -7,7 +7,8 @@ dist/
 !.env.example
 .DS_Store
 /go/bin/
-perf/results/*
-!perf/results/summary.md
+# k6 summaries, samples and run.env are small and back docs/performance.md; server logs are huge.
+perf/results/*.server.log
+perf/results/*.server.log.stderr
 /go/cover.out
 /go/*.coverprofile

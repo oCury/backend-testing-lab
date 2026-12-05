@@ -22,6 +22,12 @@
 - **Trade-offs / open questions:** ...
 ```
 
+**Erratum (review, 2026-12-05):** many M5 and M6 entries give a RED/GREEN result without the exact command, so
+their counts cannot be tied to a scope (e.g. M5 counts go 3 → 10 → 4 between entries because each was a different
+file or filter, and the ADR-0003 entry's GREEN `8 passed` includes one test its RED list does not name). The
+commands were not recorded at the time and are **not** reconstructed here. Entries from "Review fixes" on always
+give the command.
+
 A RED is only valid if the test fails **for the reason it is meant to detect** (assertion failure
 on the behavior), not because of a typo, missing import, or compile error. A compile error is a
 "pre-RED"; fix the scaffolding, then observe the real RED.
@@ -90,6 +96,9 @@ on the behavior), not because of a typo, missing import, or compile error. A com
 | 2026-12-05 | k6 conflict-heavy: in the measured phase the winner cancels with the **other** tenant's token | k6 measured: `✗ 'count==0' count=4`, `✗ cancel: 200 ↳ 0% — ✓ 0 / ✗ 4`, console `unexpected cancel response: status=404 … APPOINTMENT_NOT_FOUND`; `perf/run.sh` → `ERROR: node × conflict-heavy: k6 exited 99` | Yes, `cmp` identical |
 | 2026-12-05 | Node `reusingPoolQueries`: always `client.release()` (keeps a client even after FATAL) | `a FATAL error (the backend was terminated) still discards the client, and the pool recovers` (`Error: Connection terminated unexpectedly`, `Tests  1 failed \| 1 passed (2)`) | Yes, `cmp` identical |
 | 2026-12-05 | Node `reusingPoolQueries`: keep the client on any `DatabaseError` (severity not checked) | same test (`Error: Connection terminated unexpectedly`, `Tests  1 failed \| 1 passed (2)`) | Yes, `cmp` identical |
+| 2026-12-05 | Node HTTP (review fixes): `appointment-routes.ts` from `HEAD` (cancel under the 1 MiB JSON parser) | `TARGET=node npx vitest run tests/cancel-and-notifications.test.ts` (conformance): `× cancel ignores its body (plain text over 1 MiB) → 200 cancelled`, same for JSON, `AssertionError: expected { status: 400, …(1) } to deeply equal { status: 200, …(1) }` (`Tests  2 failed \| 9 passed (11)`) | Yes (fixed file copied back) |
+| 2026-12-05 | Node HTTP (review fixes): `BEARER_PATTERN` without the `i` flag | `npx vitest run --project unit tests/unit/http/authentication.test.ts`: `× accepts the scheme spelled "bearer" …` (and `"BEARER"`, `"BeArEr"`), `AssertionError: expected 401 to be 201` | Yes, `Tests  14 passed (14)` |
+| 2026-12-05 | Go process (review fixes): `httpServer.Shutdown(shutdownCtx)` → `httpServer.Close()` | `TARGET=go npx vitest run tests/process.test.ts` (conformance): `× on SIGTERM stops accepting connections but finishes an in-flight request (201), then exits 0` (and SIGINT), `AssertionError: expected '' to match /^HTTP\/1\.1 201 /` (`Tests  2 failed \| 11 passed (13)`) | Yes (file copied back) |
 | 2026-12-05 | Node composition root: `new PostgresAppointmentRepository(pool)` (the fix unwired) | E2E `20 sequential 409 SLOT_UNAVAILABLE leave the server's connections in place` (`expected [] to deeply equal [ 299 ]`); k6 conflict-heavy smoke (32 VUs, 4 s): `db_sessions=10154`, 1996.1 RPS (10 sessions with the fix) | Yes, `cmp` identical |
 
 ## Entries
@@ -1258,7 +1267,10 @@ PostgreSQL 16 with the real migrations. A compile error is a pre-RED; a stub wit
   (`68 passed` error catalogue, `14 passed` cancel/isolation/concurrency, `9 passed` process/database failure). An ad-hoc probe of
   JSON edge cases (`__proto__` key, duplicate keys, an escaped key name, a BOM, `application/json, text/plain`) also gave identical
   status codes on both; the contract-defined ones (`__proto__` → unknown field, two media types → not `application/json`) were
-  added to the catalogue. **No Node/Go divergence was found**; the suite's power comes from the mutation rows above (4 Go
+  added to the catalogue. **No Node/Go divergence was found** *(corrected after review: false. The suite then had no
+  case for a cancel body over 1 MiB (Node 400, Go 200), an unparseable `postgres://` DATABASE_URL (Node listened, Go
+  exited with a stdout line), or a timestamp normalizing to year 10000 (Node `+010000-…`, Go `10000-…`); see
+  "Review fixes" at the end)*; the suite's power comes from the mutation rows above (4 Go
   mutations and 1 Node mutation each turned it red).
 - **Gate:** `npm ci` → `added 225 packages`; `npm run conformance:node` → `Test Files  7 passed (7)` · `Tests  107 passed (107)`;
   `npm run conformance:go` → `Test Files  7 passed (7)` · `Tests  107 passed (107)`.
@@ -1398,3 +1410,139 @@ scratchpad `tdd/m8/001-121` (outside the repository) and `perf/results/` (git-ig
   opened 10`. Diagnostic `RESULTS_TAG=diag-async-commit POSTGRES_ARGS="-c synchronous_commit=off" perf/run.sh all
   distinct-slots` → `run_exit=0`. `cd perf && npm test` → `ℹ pass 17`. `actionlint` exit 0 (CI gained the perf-helper step).
 - **Result tables:** [performance.md §4](performance.md#4-results-final-run-2026-12-05-220143z--220442z).
+
+## Review fixes (2026-12-05, after M8)
+
+An external review reproduced one HIGH defect and listed contract gaps. Every entry gives its command; `node` commands run
+in `node/`, `go` commands in `go/`, conformance commands in `conformance/`.
+
+### Contract §4.4 – the cancel body is ignored whatever its size (HIGH, Node)
+
+- **Expected behavior:** `POST /appointments/:id/cancel` with a body over 1 MiB still cancels (`200`); the 1 MiB limit and
+  `MALFORMED_REQUEST` belong to `POST /appointments` only (§5). Before: Node answered `400 MALFORMED_REQUEST` and did not
+  cancel, because `bodyLimit` and the catch-all string parser applied to every route; Go never reads the cancel body.
+- **RED**
+  - Command: `npx vitest run --project unit tests/unit/http/appointments-api.test.ts`
+  - Observed failure: `× with a text/plain body over 1 MiB → 200 cancelled`, `× with a JSON body over 1 MiB → 200 cancelled`,
+    `AssertionError: expected 400 to be 200 // Object.is equality`, `Tests  2 failed | 16 passed (18)`.
+  - Why this is the right failure: the body was read and rejected by size before the handler, exactly the reported defect.
+- **GREEN**
+  - Minimum implementation: the cancel route moves into a child Fastify context (it keeps the authentication `onRequest`
+    hook) whose only content-type parser, `registerBodyDiscarder` in `src/http/request-body.ts`, resumes the raw stream and
+    hands the handler `undefined`. A stream parser is not subject to `bodyLimit` (Fastify applies it in `rawBody`, i.e. only
+    to `parseAs` parsers), and nothing is buffered.
+  - Command + result: `npx vitest run --project unit tests/unit/http` → `Test Files  9 passed (9)`, `Tests  116 passed (116)`.
+- **Go twin (characterization):** `go test ./internal/httpapi -run 'TestCancel_IgnoresItsRequestBody' -v` →
+  `--- PASS: TestCancel_IgnoresItsRequestBody/plain_text_over_1_MiB (0.00s)`.
+- **Conformance:** `cancel ignores its body (plain text over 1 MiB)` and `(JSON over 1 MiB)` in
+  `tests/cancel-and-notifications.test.ts`; written after the Node fix, so its RED comes from the mutation row that puts
+  `HEAD`'s `appointment-routes.ts` back (`expected { status: 400, …(1) } to deeply equal { status: 200, …(1) }`).
+- **REFACTOR:** none, the change is two small functions.
+- **Trade-offs:** a client that aborts while sending an ignored body cannot affect the response, so the discarder swallows
+  that stream's `error` event (commented in the code).
+
+### Contract gaps closed in conformance: first runs of the new cases
+
+- Command: `TARGET=node npx vitest run tests/process.test.ts tests/cancel-and-notifications.test.ts tests/error-catalogue.test.ts tests/endpoints.test.ts`
+  → `Tests  4 failed | 106 passed (110)`: `× scheduled_at "9999-12-31T23:30:00-23:45" → 400 VALIDATION_FAILED`
+  (`AssertionError: expected { status: 201, …(1) } to deeply equal { status: 400, …(1) }`); `× refuses to start on an invalid
+  DATABASE_URL …` twice (`30008ms` / `30003ms`: Node **listened** and the test timed out); and `× on SIGINT stops accepting
+  connections but finishes an in-flight request` with `expected 'HTTP/1.1 409 Conflict…' to match /^HTTP\/1\.1 201 /` — a
+  **wrong test**: the SIGTERM and SIGINT cases booked the same slot and this file does not truncate; fixed with one slot per
+  case. The refusal test now SIGKILLs a server that wrongly keeps running after 10 s (two leaked Node servers from this run
+  were stopped by hand).
+- Command: same files with `TARGET=go` → `Tests  3 failed | 107 passed (110)`: the same timestamp case, and both DATABASE_URL
+  cases with `AssertionError: expected [ '' ] to deeply equal [ StringContaining "DATABASE_URL" ]` (Go exited 1 but wrote a
+  JSON `server failed` line on stdout, not the configuration line on stderr).
+- The in-flight shutdown cases (`on SIGTERM|SIGINT stops accepting connections but finishes an in-flight request (201),
+  then exits 0`) passed on both servers once the slot bug was fixed: characterization, killed by the Go `Close()` mutation
+  row. The test sends the headers and half of a `POST /appointments` body over a raw socket, waits 300 ms (no HTTP event
+  marks "headers read"), signals, waits until a new connection is refused, then sends the rest and expects `201`, exit 0 and
+  `server stopped`.
+
+### Contract §2 timestamp rule 5 (new) – the UTC instant must have a four-digit year
+
+- **Expected behavior:** an input whose UTC instant falls outside the years 0000–9999 is `VALIDATION_FAILED`, so the output
+  format `YYYY-MM-DDTHH:mm:ss.sssZ` always holds. `9999-12-31T23:45:00Z` (and `…22:45:00-01:00`) is the last valid slot.
+- **RED (Node)**
+  - Command: `npx vitest run --project unit tests/unit/http/rfc3339.test.ts`
+  - Observed failure: `AssertionError: expected +010000-01-01T23:15:00.000Z to be null`, `expected +010000-01-01T00:00:59.999Z
+    to be null`, `expected -000001-12-31T23:59:00.000Z to be null`, `Tests  3 failed | 15 passed (18)`.
+  - Why this is the right failure: the parser returned instants whose ISO form has an expanded year.
+- **GREEN (Node):** `hasFourDigitUtcYear` after the offset is applied (`MIN_UTC_YEAR = 0`, `MAX_UTC_YEAR = 9999`) →
+  `npx vitest run --project unit tests/unit/http` → `Tests  123 passed (123)`.
+- **RED (Go)**
+  - Command: `go test ./internal/httpapi -run 'TestParseRFC3339'`
+  - Observed failure: `ParseRFC3339("9999-12-31T23:30:00-23:45") = 10000-01-01 23:15:00 +0000 UTC, want rejected` (and the
+    `-00:01` and `0000-…+00:01` cases: `-0001-12-31 23:59:00 +0000 UTC`).
+- **GREEN (Go):** the same bound on `instant.UTC().Year()` → `go test ./internal/httpapi` → `ok … 0.291s`.
+- **Conformance:** the year-10000 input joined `MALFORMED_TIMESTAMPS`; `9999-12-31T23:45:00Z` and
+  `9999-12-31T22:45:00-01:00` joined the normalization cases (echoed as `9999-12-31T23:45:00.000Z`).
+- **REFACTOR:** none.
+
+### Contract §1.1 – a DATABASE_URL the driver cannot parse is a configuration error
+
+- **Expected behavior:** besides the scheme, the URL must parse as a URL, a given port must be 1–65535 and a given `sslmode`
+  must appear once with a libpq value; otherwise one stderr line naming DATABASE_URL (never its value), exit 1, no listen.
+- **RED (Node)**
+  - Command: `npx vitest run --project unit tests/unit/http/config.test.ts`
+  - Observed failure: `Error: expected loadConfig to throw a ConfigError` (5 new invalid URLs + the no-echo test),
+    `Tests  6 failed | 31 passed (37)`.
+- **GREEN (Node):** `new URL()` (its error message would quote the URL, so it is replaced), port check, `sslmode` set →
+  `Tests  37 passed (37)`. A second RED found while writing Go: `?sslmode=disable&sslmode=bogus` was accepted by Node
+  (`searchParams.get` reads the first value) but not by Go → `Tests  1 failed | 37 passed (38)`; `getAll` + exactly one →
+  `Tests  38 passed (38)`.
+- **RED (Go)**
+  - Command: `go test ./internal/httpapi -run TestLoadConfig`
+  - Observed failure: `LoadConfig(map[APP_ENV:production DATABASE_URL:postgres://user:s3cret@db:notaport/appointments PORT:8080])
+    error = <nil>, want a *ConfigError naming DATABASE_URL` (same for port 0, 65536, `sslmode=bogus`, `sslmode=`), and
+    `LoadConfig() error = <nil>, want an error without the password`.
+- **GREEN (Go):** `net/url` parse, `hasValidDatabasePort`, `hasValidSSLMode` in `internal/httpapi/config.go` →
+  `go test ./internal/httpapi` → `ok`. The duplicate-`sslmode` case passed in Go on its first run.
+- **RED (Go, driver-only rejections)**
+  - Command: `go test ./internal/server -run TestRun_RefusesToStartWhenTheDriver`
+  - Observed failure: `Run() = 1, stderr "", stdout "{…\"level\":\"error\",\"msg\":\"server failed\",\"error\":\"DATABASE_URL
+    could not be parsed as a PostgreSQL connection string\"}\n"` for `?connect_timeout=soon`.
+  - Why this is the right failure: right exit code, wrong channel and format.
+- **GREEN (Go):** the pgx parse error is now an `*httpapi.ConfigError` (`httpapi.NewConfigError`), and `server.Run` reports a
+  `ConfigError` from composition the same way as one from `LoadConfig` → `go test ./internal/server -run 'TestRun_'` → `ok`.
+- **Trade-offs:** query parameters other than `sslmode` stay unchecked in Node (node-postgres may ignore what pgx rejects);
+  the contract now says such parameters are outside it.
+
+### Smaller gaps
+
+- **§2 id is v4 (conformance):** `LOWER_CASE_UUID` → `LOWER_CASE_UUID_V4` (`…-4…-[89ab]…`). Characterization: both servers
+  already generate v4 (`npm run conformance:node|go` green).
+- **§1 Bearer scheme case-insensitive (Node unit + E2E):** `npx vitest run --project unit tests/unit/http/authentication.test.ts`
+  → `Tests  14 passed (14)` (new: `bearer`, `BEARER`, `BeArEr` → 201 for the token's tenant; an upper-cased token → 401);
+  `npx vitest run --project e2e tests/e2e/appointments-workflow.test.ts` → `Tests  2 passed (2)`. Characterization; the
+  unit test is killed by the `i`-flag mutation row.
+- **Spec §9 barrier "A commits" checks the persisted state (Go):** `go test -tags=integration ./internal/infrastructure/postgres
+  -run TestConcurrency_BarrierCoordinatedCreates -v` → `--- PASS: …/A_commits:_B_gets_ErrSlotUnavailable`, `--- PASS:
+  …/A_rolls_back:_B's_insert_succeeds`. Both cases now assert exactly one row in the table, the winner's, `scheduled`.
+- **BR9 stays unit-level** in both stacks: conformance cannot inject a failing notifier, and the contract's primary level for
+  BR9 is "Unit (mock)". Not changed.
+- **Intermittent Go failure seen during the gate:** one of five full `go test -count=1 -tags=integration ./...` runs failed
+  `TestE2E_Run_ServesUntilItsContextEndsThenStopsGracefully` with `no "confirmation requested (email stand-in: logged, not
+  sent)" log line within 10s` (only `server listening` in the output); the other four runs and three isolated runs passed.
+  The cause is **not known**: the test checked the POST's error only after waiting 10 s for the log line, which hid it. The
+  test now checks the request first and prints the server output, so a recurrence reports its cause.
+
+### Review-fixes gate
+
+All run in one pass after the last code change, every command exit 0:
+
+- Node (`node/`): `npm run typecheck`, `npm run lint` exit 0; `npm run test:unit` → `Test Files  16 passed (16)` ·
+  `Tests  199 passed (199)`; `npm run test:coverage` → `Statements   : 100% ( 52/52 )`; `npm run test:integration` →
+  `Tests  38 passed (38)`; `npm run test:e2e` → `Tests  28 passed (28)`; `npm run test:coverage:all -- --coverage.reporter=text-summary
+  --coverage.reporter=lcov` → `Tests  265 passed (265)`, `Statements   : 91.66% ( 319/348 )`, `Branches     : 92.25% ( 143/155 )`.
+  `cd perf && npm test` → `ℹ pass 17`, `ℹ fail 0`.
+- Go (`go/`): `go vet ./...`, `go vet -tags=integration ./...` exit 0; `golangci-lint run` → `0 issues.`; `go test -count=1 ./...`
+  → 8 packages `ok`; `go test -count=1 -tags=integration -json ./...` → 308 tests + subtests `pass`, 0 `fail`, 8 packages
+  `pass`; `go test -race -count=1 -tags=integration ./...` → 8 packages `ok`, no `DATA RACE`. Coverage:
+  `go test -count=1 -tags=integration -coverpkg=./internal/... -coverprofile=… ./...` → `total: (statements) 93.1%`.
+- Conformance (`conformance/`): `npm run typecheck` exit 0; `npm run conformance:node` → `Test Files  7 passed (7)` ·
+  `Tests  116 passed (116)`; `npm run conformance:go` → `Test Files  7 passed (7)` · `Tests  116 passed (116)` (107 before:
+  +2 cancel bodies over 1 MiB, +2 DATABASE_URL refusals, +1 year-10000 timestamp, +2 year-9999 normalizations, +2 in-flight
+  shutdowns).
+- Not done: a GitHub Actions run (spec §12 DoD). It needs a push, which agents may not do; README and roadmap say so.

@@ -29,6 +29,7 @@ The domain is intentionally small. The project is about **correctness you can pr
 | M6b | Done (Go + both): `net/http` server (`cmd/api`, `internal/httpapi`, `internal/server`) with the same configuration as Node, HTTP component tests (`httptest.NewRecorder`), E2E against PostgreSQL 16 (in-process and the built binary), and the shared black-box `conformance/` suite: 107 tests green against **both** servers. |
 | M7 | Done locally: GitHub Actions workflow ([`.github/workflows/ci.yml`](.github/workflows/ci.yml), validated with actionlint) and every suite run green from a fresh `git clone` with empty npm and Go caches ([verification](docs/verification.md)). **A remote GitHub Actions run is pending**: the author has to push the repository (agents may not `git push`). |
 | M8 | Done: k6 workloads (distinct slots, conflict-heavy) against both servers, 0 unexpected errors; hardware, config, p50/p95/p99, RPS and bottlenecks in [performance](docs/performance.md). It found and fixed a Node pool defect (a connection discarded on every 409). |
+| Review fixes | Done: an external review found a Node/Go divergence (Node rejected a cancel body over 1 MiB), fixed test-first; contract gaps closed with tests (graceful shutdown finishes an in-flight request, unparseable `DATABASE_URL` refused at start-up, UTC year bound on timestamps, v4 ids, Bearer case). Conformance now has **116** tests, green against both servers ([TDD log](docs/tdd-log.md#review-fixes-2026-12-05-after-m8)). |
 
 ## Architecture at a glance
 
@@ -163,7 +164,7 @@ same environment variables with the same rules ([behavioral-contract §1.1](docs
 |---|---|---|
 | `APP_ENV` | yes | `test` enables `FIXED_NOW` and `TEST_AUTH_TOKENS`. Any other value is a normal run. |
 | `PORT` | no, default `3000` | `0` picks a free port. Listens on `0.0.0.0`. |
-| `DATABASE_URL` | yes | `postgres://…`; add `?sslmode=disable` for a local container. |
+| `DATABASE_URL` | yes | `postgres://…` or `postgresql://…`, port 1–65535 if given, at most one `sslmode` among libpq's values (checked at start-up); add `?sslmode=disable` for a local container. |
 | `FIXED_NOW` | test mode only | RFC 3339 instant with offset; the clock always returns it. |
 | `TEST_AUTH_TOKENS` | test mode only | JSON object `{"<token>": "<tenant uuid>"}`; the only authentication adapter in the MVP. |
 
