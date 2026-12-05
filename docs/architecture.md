@@ -43,7 +43,7 @@ the abstraction, and the abstraction is owned by the policy.
 into the service. Tests build their own composition with fakes. Nothing calls `new
 PostgresRepository()` inside the service.
 
-## 3. Ports (the only three)
+## 3. Ports (three, plus a minimal logger)
 
 ```ts
 interface AppointmentRepository {
@@ -59,7 +59,19 @@ interface NotificationService {
 }
 
 interface Clock { now(): Date }
+
+// Minimal logger port: the only log call the application makes is the best-effort notification
+// failure (BR9). The HTTP layer adapts it to the framework logger.
+interface Logger { error(message: string, context: Readonly<Record<string, unknown>>): void }
+
+type CancelOutcome =
+  | { kind: 'cancelled'; appointment: Appointment }          // this call performed the transition
+  | { kind: 'already_cancelled'; appointment: Appointment }  // idempotent repeat
+  | { kind: 'not_cancellable'; appointment: Appointment }    // completed
+  | { kind: 'not_found' };                                    // missing or another tenant's
 ```
+
+Node implementation: [`node/src/application/ports.ts`](../node/src/application/ports.ts).
 
 Go mirrors these with `context.Context` as the first parameter and `error` as the last return.
 
@@ -179,7 +191,9 @@ backend-testing-lab/
   node/
     src/{domain,application,infrastructure,http}/
     tests/{unit,integration,e2e}/
-    package.json  package-lock.json  tsconfig.json  vitest.config.ts
+    tests/contract/           # repository contract suite, run on the fake (unit) and PostgreSQL (integration)
+    tests/support/            # test doubles: in-memory fake, fixed clock, recording notifier/logger, fixtures
+    package.json  package-lock.json  tsconfig.json  vitest.config.ts  eslint.config.js  .nvmrc
   go/
     cmd/api/
     internal/{domain,application,infrastructure,httpapi}/

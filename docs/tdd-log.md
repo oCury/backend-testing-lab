@@ -32,6 +32,8 @@ on the behavior), not because of a typo, missing import, or compile error. A com
 |---|---|---|---|
 | 2026-12-05 | Node domain: swap the future check and the slot-grid check in `Appointment.schedule` | `validation order: a past and misaligned scheduled_at reports the future rule first` (`Tests  1 failed \| 11 passed (12)`) | Yes, `Tests  12 passed (12)` |
 | 2026-12-05 | Node domain: `scheduledAt <= now` → `scheduledAt < now` | `BR2: rejects a scheduled_at equal to the clock's now` (`Tests  1 failed \| 11 passed (12)`) | Yes, `Tests  12 passed (12)` |
+| 2026-12-05 | Node service: call `requestConfirmation` **before** `repository.create` | `requests exactly one confirmation, and only after the appointment is persisted` + `BR8: requests no confirmation when the repository rejects the insert` (`Tests  2 failed \| 2 passed (4)`) | Yes, `Tests  4 passed (4)` |
+| 2026-12-05 | Node in-memory fake: `findById` ignores `tenantId` (`row ?? null`) | contract `returns null for another tenant's appointment` + service `BR7: throws AppointmentNotFoundError for another tenant's appointment` (`Tests  2 failed \| 46 passed (48)`) | Yes, `Tests  48 passed (48)` |
 
 ## Entries
 
@@ -212,3 +214,280 @@ All commands below were run from `node/`. `T` = `npx vitest run --project unit t
     and `npm run lint` exit 0.
 - **Trade-offs / open questions:** the same rule is applied atomically in SQL at M3
   (`WHERE status = 'scheduled'`); the contract suite keeps both consistent.
+
+---
+
+## M2 – Application service, ports, test doubles and the repository contract suite
+
+All commands run from `node/`. `C` = `npx vitest run --project unit tests/unit/application/in-memory-appointment-repository.test.ts`
+(the contract suite run against the fake); `S` = `npx vitest run --project unit tests/unit/application/appointment-service.test.ts`.
+
+Test doubles (in `node/tests/support/`): `InMemoryAppointmentRepository` (fake), `FixedClock` (stub),
+`RecordingNotifier` (mock, with an `observe` hook that runs **inside** each call), `RecordingLogger`,
+and an inline stub repository whose `create` always rejects.
+
+### Contract – `create` / `findById` round trip, unknown id and other tenant return `null`
+
+- **Expected behavior:** a created appointment is found field for field (instant to the ms); an unknown
+  id and another tenant's id both return `null`.
+- **RED**
+  - Command: `C` (fake skeleton: every method rejects with "not implemented")
+  - Observed failure (excerpt): `× returns a created appointment by id, field for field, to the millisecond` ·
+    `× returns null for an unknown id` · `× returns null for another tenant's appointment` ·
+    `Error: not implemented: create …` · `Tests  3 failed (3)`
+  - Why this is the *right* failure: the suite and the port compile; the fake has no behavior yet.
+- **GREEN**
+  - Minimum implementation: a `ReadonlyMap` replaced on every write (`new Map(old).set(...)`);
+    `findById` returns the row only when `row.tenantId === tenantId`.
+  - Command + result: `C` → `Tests  3 passed (3)`
+- **REFACTOR:** none.
+- **Trade-offs / open questions:** equality uses a `view()` helper, because `scheduledAt` lives in a
+  private field that `toEqual` cannot see; comparing entities directly would pass for different instants.
+
+### Contract – unique active slot; only that rule is a `SlotUnavailableError`
+
+- **Expected behavior:** a second active appointment for (tenant, doctor, slot) → `SlotUnavailableError`;
+  same slot for another tenant or another doctor → accepted; a duplicate **id** in a free slot → an
+  error that is **not** `SlotUnavailableError` (mirrors "only `unique_active_appointment` maps to 409").
+- **RED**
+  - Command: `C`
+  - Observed failure (excerpt): `× rejects a second active appointment …` ·
+    `AssertionError: promise resolved "undefined" instead of rejecting` ·
+    `× rejects a duplicate id in a free slot …` · `AssertionError: expected null to be an instance of Error` ·
+    `Tests  2 failed | 5 passed (7)`
+  - Why this is the *right* failure: the fake accepted duplicates and silently overwrote the row with the
+    same id. The two "allowed" cases passed already, as they should.
+- **GREEN**
+  - Minimum implementation: reject an existing id with a plain `Error`; reject with
+    `SlotUnavailableError` when a `scheduled` row has the same tenant, doctor and epoch ms.
+  - Command + result: `C` → `Tests  7 passed (7)`
+- **REFACTOR:** none.
+
+### Contract – `listScheduledForDoctor` filters by tenant, doctor and status and sorts ascending
+
+- **Expected behavior:** inserted out of order with cancelled, completed, other-doctor and other-tenant
+  noise, the list returns exactly `[09:00, 11:30, 16:00]`; an unknown doctor returns `[]`.
+- **RED**
+  - Command: `C`
+  - Observed failure (excerpt): `Error: not implemented: listScheduledForDoctor aaaaaaaa-… 11111111-…` ·
+    `Tests  2 failed | 7 passed (9)`
+  - Why this is the *right* failure: the method had no behavior; the earlier cases stayed green.
+- **GREEN**
+  - Minimum implementation: filter on the three predicates, `toSorted` by epoch ms.
+  - Command + result: `C` → `Tests  9 passed (9)`
+- **REFACTOR:** none.
+
+### Contract – `cancelIfScheduled` outcomes, slot release, cancelled rows never occupy a slot
+
+- **Expected behavior:** `scheduled` → `{kind:'cancelled'}` and the row is `cancelled`; repeat →
+  `already_cancelled`; `completed` → `not_cancellable` (unchanged); unknown id and other tenant →
+  `{kind:'not_found'}` (tenant A's row byte-identical); after cancel the slot can be booked again with a
+  new id and both rows remain; inserting a `cancelled` row next to an active one is accepted.
+- **RED**
+  - Command: `C`
+  - Observed failure (excerpt): six × `Error: not implemented: cancelIfScheduled …`, and the seventh, a
+    real assertion: `× never counts a cancelled row as occupying a slot …` ·
+    `AssertionError: promise rejected "SlotUnavailableError: the doctor already …" instead of resolving` ·
+    `Tests  7 failed | 9 passed (16)`
+  - Why this is the *right* failure: the six are a missing method; the seventh exposed a real bug in the
+    fake: its slot check ignored the **candidate's** status, so it was stricter than PostgreSQL's partial
+    index (`WHERE status = 'scheduled'` applies to the new row too).
+- **GREEN**
+  - Minimum implementation: tenant-scoped lookup → `not_found`; an exhaustive `switch` on status
+    mirroring `UPDATE … WHERE status = 'scheduled'` + the follow-up read (uses the domain's `cancel()`
+    for the transition); the slot check returns `false` when the candidate is not `scheduled`.
+  - Command + result: `C` → `Tests  16 passed (16)`; `npm run typecheck`, `npx eslint tests src` clean.
+- **REFACTOR:** none.
+- **Trade-offs / open questions:** the fake is single-threaded, so it cannot prove atomicity; the same
+  suite runs against PostgreSQL in M3 and the concurrency proof is M4.
+
+### BR1 – `AppointmentService.create` persists and returns a `scheduled` appointment with a UUID
+
+- **Expected behavior:** with `FixedClock(13:00Z)`, booking `14:00Z` returns status `scheduled`, an id
+  matching UUID v4, and the fake contains it.
+- **RED**
+  - Command: `S` (service skeleton: methods reject with "not implemented")
+  - Observed failure (excerpt): `Error: not implemented: create aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa [object Object]`
+  - Why this is the *right* failure: ports, doubles and the class compile; no use case yet.
+- **GREEN**
+  - Minimum implementation: `Appointment.schedule({ ...command, id: randomUUID() }, new Date())`, then
+    `repository.create`. Deliberately the **wall clock**: nothing yet demanded the injected one.
+  - Command + result: `S` → `Tests  1 passed (1)`
+- **REFACTOR:** none.
+
+### BR2 – The service judges "future" by the injected clock and persists nothing on rejection
+
+- **Expected behavior:** `FixedClock(2030-01-15T14:00Z)`, booking `14:00Z` → `ScheduledAtNotInFutureError`,
+  repository empty, no notification.
+- **RED**
+  - Command: `S`
+  - Observed failure (excerpt): `AssertionError: promise resolved "Appointment{ …(5) }" instead of rejecting`
+  - Why this is the *right* failure: the wall clock (2026) makes a 2030 slot "future", proving the
+    service ignored the injected clock.
+- **GREEN**
+  - Minimum implementation: `new Date()` → `this.#deps.clock.now()`.
+  - Command + result: `S` → `Tests  2 passed (2)`
+- **REFACTOR:** none.
+
+### Notification ordering – exactly one confirmation, requested only after persistence
+
+- **Expected behavior:** after `create`, the notifier recorded exactly one `confirmation` call, and
+  **at the moment of that call** the repository already held the row as `scheduled`.
+- **RED**
+  - Command: `S`
+  - Observed failure (excerpt): `AssertionError: expected [] to deeply equal [ { kind: 'confirmation', …(2) } ]` ·
+    `-     "observedAtCallTime": "scheduled",` · `+ []`
+  - Why this is the *right* failure: no confirmation was requested at all.
+- **GREEN**
+  - Minimum implementation: `await notifier.requestConfirmation(appointment)` after `repository.create`.
+  - Command + result: `S` → `Tests  3 passed (3)`
+- **REFACTOR:** none.
+- **Trade-offs / open questions:** the mock's `observe` hook **records** what it saw instead of calling
+  `expect` inside the hook: the service swallows notifier errors (BR9), so a failing `expect` thrown inside
+  the mock would be caught, logged and hidden. Checking call order after the fact would also pass for
+  "notify, then save"; the in-call observation does not (see the mutation table).
+
+### BR8 – No confirmation when the repository rejects the insert; the error propagates
+
+- **Expected behavior:** a stub repository whose `create` rejects with `SlotUnavailableError` → the
+  service rejects with that error and the notifier has zero calls.
+- **RED:** **none observed.** `S` → `Tests  4 passed (4)` on the first run: the ordering cycle already
+  placed the notification after an awaited insert. Proof that the test can fail: mutation
+  "notify before `repository.create`" → `× requests exactly one confirmation, and only after the
+  appointment is persisted` (`observedAtCallTime` was `absent`) and `× BR8: …` with
+  `AssertionError: expected [ { kind: 'confirmation', …(2) } ] to have a length of +0 but got 1` ·
+  `Tests  2 failed | 2 passed (4)`; restored → `Tests  4 passed (4)`.
+- **GREEN / REFACTOR:** no change.
+
+### BR9 – A failed confirmation still returns the created appointment and is logged with context
+
+- **Expected behavior:** the notifier throws `Error('email provider unavailable')` → `create` resolves
+  with the `scheduled` appointment, the row exists, one confirmation was attempted, and the logger has
+  exactly one entry whose context includes `appointmentId`, `tenantId` and the error.
+- **RED**
+  - Command: `S`
+  - Observed failure (excerpt): `× BR9: still returns the created appointment when the confirmation fails …` ·
+    `Error: email provider unavailable`
+  - Why this is the *right* failure: the notifier's error escaped `create`, which is exactly the
+    "report not-created for a created appointment" outcome ADR-0005 forbids.
+- **GREEN**
+  - Minimum implementation: `try { await requestConfirmation } catch (error) { logger.error(msg, { appointmentId, tenantId, error }) }`.
+  - Command + result: `S` → `Tests  5 passed (5)`
+- **REFACTOR:** deferred to the cancellation-notice cycle, where the duplication appeared (below).
+- **Trade-offs / open questions:** the logger is a minimal port (`error(message, context)`), the only
+  log call the application layer makes. The HTTP layer will adapt it to Fastify's logger in M5.
+
+### `getById` – returns the caller tenant's appointment in any status
+
+- **RED**
+  - Command: `S`
+  - Observed failure (excerpt): `Error: not implemented: getById aaaaaaaa-… 5b8865bf-…`
+  - Why this is the *right* failure: missing use case.
+- **GREEN**
+  - Minimum implementation: delegate to `findById`; on `null` throw a plain `Error('not found')`
+    (the minimum; the error type is driven by the next test).
+  - Command + result: `S` → `Tests  6 passed (6)`
+- **REFACTOR:** none.
+
+### BR7 (service) – unknown id and another tenant's id both raise `AppointmentNotFoundError`
+
+- **RED**
+  - Command: `S`
+  - Observed failure (excerpt): `× BR7: throws AppointmentNotFoundError for an unknown id …` ·
+    `× … for another tenant's appointment …` ·
+    `AssertionError: expected Error: not found to be an instance of AppointmentNotFoundError`
+  - Why this is the *right* failure: the cases were rejected, but not with the domain error the HTTP layer
+    maps to `404 APPOINTMENT_NOT_FOUND`.
+- **GREEN**
+  - Minimum implementation: throw `AppointmentNotFoundError`.
+  - Command + result: `S` → `Tests  8 passed (8)`
+- **REFACTOR:** none.
+
+### `listScheduledForDoctor` – returns scheduled appointments in chronological order
+
+- **RED**
+  - First attempt was a **wrong RED**: the test also called `service.cancel` to create a cancelled row,
+    so it failed with `Error: not implemented: cancel …`, a reason unrelated to listing. The test was
+    rewritten to seed the cancelled row through the repository.
+  - Command: `S`
+  - Observed failure (excerpt): `Error: not implemented: listScheduledForDoctor aaaaaaaa-… 11111111-…`
+  - Why this is the *right* failure: the listing use case itself was missing.
+- **GREEN**
+  - Minimum implementation: delegate to `repository.listScheduledForDoctor`.
+  - Command + result: `S` → `Tests  9 passed (9)`
+- **REFACTOR:** none.
+
+### BR5 (service) – cancelling a `scheduled` appointment requests exactly one cancellation notice, after persistence
+
+- **Expected behavior (D2):** returns `cancelled`; the notifier recorded one `cancellation_notice`, and at
+  call time the repository already held the row as `cancelled`.
+- **RED**
+  - Command: `S`
+  - Observed failure (excerpt): `Error: not implemented: cancel aaaaaaaa-… 1760d1ec-…`
+  - Why this is the *right* failure: missing use case.
+- **GREEN**
+  - Minimum implementation: `cancelIfScheduled`; `not_found` → plain `Error`; otherwise request the notice
+    and return the appointment (unconditionally, the minimum).
+  - Command + result: `S` → `Tests  10 passed (10)`
+- **REFACTOR:** none.
+
+### BR5 (service) – a repeated cancel succeeds and requests no second notice
+
+- **RED**
+  - Command: `S`
+  - Observed failure (excerpt): `AssertionError: expected [ { …(3) }, { …(3) } ] to have a length of 1 but got 2`
+  - Why this is the *right* failure: the unconditional notice fired again on `already_cancelled`, the
+    exact duplicate-notification bug ADR-0004 is about.
+- **GREEN**
+  - Minimum implementation: notify only when `outcome.kind === 'cancelled'`.
+  - Command + result: `S` → `Tests  11 passed (11)`
+- **REFACTOR:** none at this step.
+
+### BR5 (service) – cancelling a `completed` appointment raises `InvalidStateTransitionError`, no notice
+
+- **RED**
+  - Command: `S`
+  - Observed failure (excerpt): `AssertionError: promise resolved "Appointment{ …(5) }" instead of rejecting`
+  - Why this is the *right* failure: `not_cancellable` was treated as success.
+- **GREEN**
+  - Minimum implementation: `not_cancellable` → `throw new InvalidStateTransitionError(status, 'cancelled')`.
+  - Command + result: `S` → `Tests  12 passed (12)`
+- **REFACTOR:** none at this step.
+
+### BR7 (service) – cancelling an unknown id or another tenant's appointment raises `AppointmentNotFoundError`
+
+- **Expected behavior:** no notice; tenant A's row stays `scheduled`.
+- **RED**
+  - Command: `S`
+  - Observed failure (excerpt): `AssertionError: expected Error: not found to be an instance of AppointmentNotFoundError` (both cases)
+  - Why this is the *right* failure: rejected, but not with the error mapped to 404.
+- **GREEN**
+  - Minimum implementation: throw `AppointmentNotFoundError`.
+  - Command + result: `S` → `Tests  14 passed (14)`
+- **REFACTOR:** none at this step.
+
+### Cancellation notice is best-effort – a failure still returns the cancelled appointment and is logged
+
+- **RED**
+  - Command: `S`
+  - Observed failure (excerpt): `× the cancellation notice is best-effort …` · `Error: email provider unavailable`
+  - Why this is the *right* failure: the notifier's error escaped `cancel` although the row was already
+    cancelled.
+- **GREEN**
+  - Minimum implementation: the same `try/catch` + `logger.error` as in `create` (duplicated on purpose).
+  - Command + result: `S` → `Tests  15 passed (15)`
+- **REFACTOR**
+  - Change: extracted `#notifyBestEffort(kind, appointment)` (one try/catch, one log shape with
+    `notification`, `appointmentId`, `tenantId`, `error`); replaced the `if` chain in `cancel` with an
+    exhaustive `switch` over `CancelOutcome['kind']`.
+  - Command + result: `npx vitest run --project unit` → `Test Files  3 passed (3)` · `Tests  48 passed (48)`;
+    `npm run typecheck` exit 0; `npm run lint` exit 0.
+
+### M2 gate – coverage of `src/domain` + `src/application`
+
+- Command: `npm run test:coverage` (v8, thresholds 80% on lines/branches/functions/statements)
+- Output (excerpt): `Tests  48 passed (48)` · `Statements   : 100% ( 52/52 )` · `Branches     : 100% ( 15/15 )` ·
+  `Functions    : 100% ( 20/20 )` · `Lines        : 100% ( 52/52 )` · `2 empty files skipped.` (`ids.ts`,
+  `ports.ts`: type-only modules).
+- Diagnostic only (testing-strategy §8): coverage says these lines ran, the assertions above say what
+  they must do.

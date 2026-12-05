@@ -8,7 +8,7 @@ milestone is done only when its gate was **executed** and the output recorded, n
 |---|---|---|---|
 | M0 | Node scaffold: `package.json` + lockfile, TypeScript strict, Vitest projects (unit/integration/e2e), ESLint, `.nvmrc` | `npm run test:unit` executes (a trivial test passes); `npm run typecheck` passes | Done (2026-12-05) |
 | M1 | Domain + clock: `Appointment`, status transitions, future rule, slot grid, domain errors | RED/GREEN/REFACTOR entries in `tdd-log.md` for **each** rule | Done (2026-12-05) |
-| M2 | `AppointmentService`, ports, in-memory fake, recording notifier, fixed clock | Unit suite green; notification ordering and failure tests present | Not started |
+| M2 | `AppointmentService`, ports, in-memory fake, recording notifier, fixed clock | Unit suite green; notification ordering and failure tests present | Done (2026-12-05) |
 | M3 | `db/migrations`, PostgreSQL adapter, Testcontainers setup, repository contract suite | Integration suite green against real PostgreSQL 16; contract suite green on fake **and** PostgreSQL | Not started |
 | M4 | Tenant isolation + concurrency | Cross-tenant negative tests; naive + barrier-coordinated concurrency tests; mutation checks recorded | Not started |
 | M5 | Fastify HTTP API, test auth adapter, error mapping, E2E | HTTP component + E2E suites green; E2E boundary documented | Not started |

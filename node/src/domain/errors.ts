@@ -23,3 +23,17 @@ export class InvalidStateTransitionError extends DomainError {
     super(`cannot transition an appointment from ${from} to ${to}`);
   }
 }
+
+// Raised by repository adapters only for the unique_active_appointment violation (ADR-0002, ADR-0010).
+export class SlotUnavailableError extends DomainError {
+  constructor() {
+    super('the doctor already has an active appointment in this slot');
+  }
+}
+
+// Also returned for another tenant's appointment: the two cases are indistinguishable by design (BR7).
+export class AppointmentNotFoundError extends DomainError {
+  constructor() {
+    super('appointment not found');
+  }
+}

@@ -63,8 +63,8 @@ export function appointmentRepositoryContract(makeRepo: () => Promise<Repo>) {
   it('releases the slot after cancellation', ...)
   ...
 }
-// unit/in-memory-repository.test.ts      -> appointmentRepositoryContract(() => new InMemory())
-// integration/postgres-repository.test.ts -> appointmentRepositoryContract(() => pgRepo())
+// tests/unit/application/in-memory-appointment-repository.test.ts -> appointmentRepositoryContract('in-memory fake', ...)
+// tests/integration/postgres-appointment-repository.test.ts       -> appointmentRepositoryContract('postgres', ...)  (M3)
 ```
 
 If the fake passes and PostgreSQL fails (or vice versa), the fake is lying and must be fixed.
@@ -194,6 +194,7 @@ npm run test:unit          # no Docker
 npm run test:integration   # requires Docker
 npm run test:e2e           # requires Docker
 npm run typecheck && npm run lint
+npm run test:coverage      # unit project + v8 coverage of src/domain and src/application (80% thresholds)
 
 # Go
 go test ./...                                  # unit

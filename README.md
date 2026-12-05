@@ -21,7 +21,8 @@ The domain is intentionally small. The project is about **correctness you can pr
 
 | Milestone | State |
 |---|---|
-| M0–M8 | Not started (documentation and design complete). See [roadmap](docs/roadmap.md). |
+| M0–M2 | Done: Node scaffold, domain, application service, test doubles, repository contract suite (fake). |
+| M3–M8 | Not started. See [roadmap](docs/roadmap.md). |
 
 ## Documentation (reading order)
 
@@ -50,4 +51,17 @@ The domain is intentionally small. The project is about **correctness you can pr
 - Docker (required for integration and E2E tests; there is **no** in-memory fallback)
 - Go ≥ 1.22 (from milestone M6)
 
-Setup and example requests will be added as the milestones land.
+## Setup (Node.js)
+
+```bash
+cd node
+nvm use              # .nvmrc = 26
+npm ci
+npm run test:unit    # domain + application + contract suite on the in-memory fake; no Docker
+npm run test:coverage
+npm run typecheck
+npm run lint
+```
+
+`npm run test:integration` and `npm run test:e2e` need Docker and arrive with M3 and M5. Example
+requests will be added with the HTTP API (M5).
