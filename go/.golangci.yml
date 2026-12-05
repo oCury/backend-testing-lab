@@ -45,6 +45,16 @@ linters:
               desc: no test infrastructure in the application layer
             - pkg: github.com/andrecury/backend-testing-lab/go/internal/infrastructure
               desc: adapters depend on the application, never the reverse
+        httpapi:
+          files:
+            - "**/internal/httpapi/*.go"
+          deny:
+            - pkg: database/sql
+              desc: the HTTP layer reaches storage only through the service (like Node's src/http may not import pg)
+            - pkg: github.com/jackc/pgx
+              desc: the HTTP layer reaches storage only through the service; the composition root (internal/server) owns the pool
+            - pkg: github.com/andrecury/backend-testing-lab/go/internal/infrastructure
+              desc: concrete adapters are wired in internal/server, not in the HTTP layer
 
 formatters:
   enable:
