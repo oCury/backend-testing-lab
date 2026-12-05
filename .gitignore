@@ -8,3 +8,5 @@ dist/
 .DS_Store
 /go/bin/
 perf/results/*.json
+/go/cover.out
+/go/*.coverprofile

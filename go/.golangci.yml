@@ -1,0 +1,56 @@
+version: "2"
+
+run:
+  # Lint the integration-tagged files too (they are excluded from the default build).
+  build-tags:
+    - integration
+
+linters:
+  enable:
+    - depguard
+    - errorlint
+    - gocritic
+    - misspell
+    - nolintlint
+    - unconvert
+  settings:
+    depguard:
+      # The dependency rule (architecture §2), enforced like the Node ESLint no-restricted-imports rule.
+      rules:
+        domain:
+          files:
+            - "**/internal/domain/*.go"
+          deny:
+            - pkg: net/http
+              desc: the domain knows nothing about HTTP
+            - pkg: database/sql
+              desc: the domain knows nothing about SQL
+            - pkg: github.com/jackc/pgx
+              desc: the domain knows nothing about the database driver
+            - pkg: github.com/andrecury/backend-testing-lab/go/internal/application
+              desc: the domain depends on nothing inside the project
+            - pkg: github.com/andrecury/backend-testing-lab/go/internal/infrastructure
+              desc: the domain depends on nothing inside the project
+        application:
+          files:
+            - "**/internal/application/*.go"
+          deny:
+            - pkg: net/http
+              desc: use cases are transport-agnostic
+            - pkg: database/sql
+              desc: storage goes through the AppointmentRepository port
+            - pkg: github.com/jackc/pgx
+              desc: storage goes through the AppointmentRepository port
+            - pkg: github.com/testcontainers
+              desc: no test infrastructure in the application layer
+            - pkg: github.com/andrecury/backend-testing-lab/go/internal/infrastructure
+              desc: adapters depend on the application, never the reverse
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/andrecury/backend-testing-lab/go
