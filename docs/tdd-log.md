@@ -37,6 +37,14 @@ on the behavior), not because of a typo, missing import, or compile error. A com
 | 2026-12-05 | Node migration: down section `DROP TABLE appointments;` → `SELECT 1;` | `rolls back with the down migration and re-applies cleanly with migrate` (`relation "appointments" already exists (42P07)`, `Tests  1 failed \| 5 passed (6)`) | Yes, `Tests  6 passed (6)` |
 | 2026-12-05 | Node PG adapter: remove `ORDER BY scheduled_at ASC` from the doctor schedule | **Survived** the contract (`Tests  2 passed \| 14 skipped (16)`); killed by the new `orders the doctor schedule by ORDER BY, not by whatever plan the database picks` (`Tests  1 failed \| 20 passed (21)`) | Yes, `Tests  21 passed (21)` |
 | 2026-12-05 | Node row mapper: drop the unknown-status guard, cast `row.status` | `rejects a status the domain does not know instead of casting it` (`Tests  1 failed \| 1 passed (2)`) | Yes, `Tests  2 passed (2)` |
+| 2026-12-05 | Node PG adapter: `findById` without `tenant_id = $2` (→ `$2::uuid IS NOT NULL`) | contract `returns null for another tenant's appointment` + contract `reports "not_found" for another tenant's appointment and leaves it scheduled` + `tenant B reading tenant A's id gets null, and A's row is unchanged` + `tenant B cancelling tenant A's id gets not_found, …` + `through the service, tenant B gets AppointmentNotFoundError for get and cancel, …` (`Tests  5 failed \| 81 passed (86)`) | Yes, `Tests  86 passed (86)` |
+| 2026-12-05 | Node PG adapter: cancel `UPDATE` without `tenant_id = $2` | `tenant B cancelling tenant A's id gets not_found, and A's row stays scheduled and unchanged` + `through the service, tenant B gets AppointmentNotFoundError …` + contract `reports "not_found" for another tenant's appointment …` (`Tests  3 failed \| 83 passed (86)`) | Yes, `Tests  86 passed (86)` |
+| 2026-12-05 | Node domain: future check `<=` → `<` (i.e. `>` → `>=` on "must be later") | `BR2: rejects a scheduled_at equal to the clock's now (strictly later is required)` + `BR2: judges "future" by the injected clock, …` (`Tests  2 failed \| 84 passed (86)`) | Yes, `Tests  86 passed (86)` |
+| 2026-12-05 | Migration: drop the `unique_active_appointment` index | contract (PG) `rejects a second active appointment … with SlotUnavailableError` + `maps 23505 on unique_active_appointment …` + schema `creates unique_active_appointment as a partial unique index …` + schema `raises 23505 on constraint unique_active_appointment …` + `10 concurrent creates for one slot …` + barrier `A commits: …` + barrier `A rolls back: …` (`did not block on a lock within 5000 ms`; `Tests  7 failed \| 79 passed (86)`) | Yes, `Tests  86 passed (86)` |
+| 2026-12-05 | Migration: index without `WHERE status = 'scheduled'` | contract (PG) `releases the slot: the same slot can be booked again with a new id, and both rows remain` + contract (PG) `never counts a cancelled row as occupying a slot, …` + schema `creates unique_active_appointment as a partial unique index …` (`Tests  3 failed \| 83 passed (86)`) | Yes, `Tests  86 passed (86)` |
+| 2026-12-05 | Node PG adapter: map **every** `23505` to `SlotUnavailableError` (constraint check removed) | contract (PG) `rejects a duplicate id in a free slot with an error that is NOT SlotUnavailableError` + `lets a duplicate PRIMARY KEY (23505 on appointments_pkey) propagate unchanged, …` (`Tests  2 failed \| 84 passed (86)`) | Yes, `Tests  86 passed (86)` |
+| 2026-12-05 | Node service: `requestConfirmation` before `repository.create` (re-run with the real repository) | `requests exactly one confirmation, and only after the appointment is persisted (checked inside the mock)` + `BR8: requests no confirmation when the repository rejects the insert, …` + integration `10 concurrent creates for one slot: … one confirmation` (10 confirmations; `Tests  3 failed \| 83 passed (86)`) | Yes, `Tests  86 passed (86)` |
+| 2026-12-05 | Node PG adapter: cancel `UPDATE` without `AND status = 'scheduled'` (no compare-and-set) | contract (PG) `reports "already_cancelled" on a repeated cancel` + contract (PG) `reports "not_cancellable" for a completed appointment …` + barrier `A cancels and commits: … already_cancelled` + `10 concurrent cancels of one appointment: … exactly one cancellation notice` (`Tests  4 failed \| 82 passed (86)`) | Yes, `Tests  86 passed (86)` |
 
 ## Entries
 
@@ -616,3 +624,80 @@ by the contract). They are kept because they pin facts the adapter depends on, a
 - `npm run test:coverage:all` (unit + integration, v8, `src/**`) → `Tests  77 passed (77)` ·
   `Statements   : 98.8% ( 83/84 )` · `Branches     : 96.77% ( 30/31 )` · `Functions    : 100% ( 29/29 )` ·
   `Lines        : 98.8% ( 83/84 )`. The uncovered line is the unreachable `scheduled` branch after a cancel `UPDATE` that matched no row.
+
+---
+
+## M4 – Tenant isolation and concurrency (Node, PostgreSQL 16)
+
+All commands run from `node/`. `I` = `npx vitest run --project integration tests/integration/tenant-isolation.test.ts`;
+`K` = `npx vitest run --project integration tests/integration/concurrency.test.ts`;
+`ALL` = `npx vitest run --project unit --project integration`.
+
+**How to read this section.** M4 adds no production code. Tenant scoping, the partial index and the
+compare-and-set cancel already exist from M3, so every M4 test **passed on its first run**. They are
+characterization tests of the guarantees. Each guarantee's RED is shown by the **mutation checks** at the end:
+the production code is broken on purpose, the test must fail for the expected reason, and the code is restored. No RED
+below is presented as anything else.
+
+### BR7 – Cross-tenant read, list and cancel are refused, and tenant A's row is byte-identical afterwards
+
+- **Expected behavior:** tenant B gets `null` from `findById`, `[]` from `listScheduledForDoctor` (same doctor),
+  `{kind:'not_found'}` from `cancelIfScheduled`. Through the service, B gets `AppointmentNotFoundError` for
+  `getById` and `cancel`, with no notification. In every case, A's row compared as `row_to_json(a)::text` before and after is identical.
+- **First run:** `I` → `Tests  4 passed (4)`.
+- **RED via mutation** (see the table): removing `tenant_id = $2` from `findById` → 5 failures. Removing it from the
+  cancel `UPDATE` → 3 failures, including `tenant B cancelling tenant A's id gets not_found, and A's row stays scheduled and unchanged`.
+
+### BR3 – Naive concurrency (testing-strategy §6.1): 10 concurrent `service.create` for one slot
+
+- **Expected behavior:** `Promise.allSettled` → exactly 1 fulfilled; 9 rejected, **all** `SlotUnavailableError`;
+  exactly one `scheduled` row in the slot, whose id is the created one; exactly one confirmation, for that id.
+- **First run:** `K` → `Tests  5 passed (5)` (whole file).
+- **Limitation, as documented:** the launches overlap, but nothing forces the transactions to overlap inside PostgreSQL.
+  This test proves the duplicate rule through the pool, not concurrency safety. The next test does that.
+
+### BR3 – Rigorous barrier test (testing-strategy §6.2), real repository code on two checked-out clients
+
+- **Setup** (`tests/integration/support/transactions.ts`): each session is a dedicated `PoolClient` with
+  `SET lock_timeout = '5s'; SET statement_timeout = '10s'`, its `pg_backend_pid()`, then `BEGIN`. One
+  `PostgresAppointmentRepository` is built per client.
+- **Commit variant:** A `create(first)` (uncommitted) → B `create(second)` is started and its outcome captured with
+  `settle()`, so no rejection goes unhandled → the test polls `pg_stat_activity` every 10 ms until B's
+  `wait_event_type = 'Lock'`, with a 5000 ms deadline → A `COMMIT` → B's outcome is `SlotUnavailableError` →
+  the only active id in the slot is `first.id`.
+- **Rollback variant:** same, but A `ROLLBACK` → B resolves (`{ ok: true, value: undefined }`) → B `COMMIT` →
+  the only active id is `second.id`. The index entry of an aborted transaction does not hold the slot.
+- **Cancel variant:** A `cancelIfScheduled` (uncommitted, holds the row lock) → B `cancelIfScheduled` blocks
+  (`Lock`) → A `COMMIT` → under READ COMMITTED, B's `UPDATE … AND status = 'scheduled'` re-checks the
+  new row version, matches nothing, and the follow-up read reports `already_cancelled`.
+- **First run:** included in `K` → `Tests  5 passed (5)`. Stability: `I` + `K` run 5 times in a row with
+  `--reporter=verbose`, `Tests  9 passed (9)` each time (barrier tests ≈ 13–15 ms each).
+- **RED via mutation:** dropping the partial index makes both create variants fail with
+  `Error: backend 392 did not block on a lock within 5000 ms`. The barrier itself detects a missing guard.
+  Removing `AND status = 'scheduled'` from the cancel `UPDATE` makes the cancel variant fail with
+  `AssertionError: expected 'cancelled' to be 'already_cancelled'`.
+
+### BR5 / ADR-0004 – 10 concurrent cancels through the service and the real repository: exactly one cancellation notice
+
+- **Expected behavior:** all 10 `service.cancel` calls resolve with a `cancelled` appointment. The recording
+  notifier holds exactly one `cancellation_notice`, for that id.
+- **First run:** included in `K`.
+- **RED via mutation** (compare-and-set without `status = 'scheduled'`):
+  `× 10 concurrent cancels of one appointment: all succeed, exactly one cancellation notice` ·
+  `AssertionError: expected [ …(10) ] to deeply equal [ Array(1) ]`. Ten notices instead of one.
+
+### Mutation checks (testing-strategy §9), all applied to Node with `ALL`
+
+Each mutation was applied by a script that asserts the pattern matched exactly once and prints the diff. The script ran `ALL`,
+listed the failing test names, restored the file (`cmp` identical) and re-ran `ALL` → `Tests  86 passed (86)` every time.
+The results are in the mutation table at the top of this log. Unmutated baseline: `Tests  86 passed (86)`.
+
+### M4 gate (also re-runs M3)
+
+- `npm run typecheck` → exit 0 · `npm run lint` → exit 0
+- `npm run test:unit` → `Test Files  4 passed (4)` · `Tests  50 passed (50)`
+- `npm run test:integration` → `Test Files  4 passed (4)` · `Tests  36 passed (36)`
+- `npm run test:coverage:all` → `Tests  86 passed (86)` · `Statements   : 98.8% ( 83/84 )` · `Branches     : 96.77% ( 30/31 )` ·
+  `Functions    : 100% ( 29/29 )` · `Lines        : 98.8% ( 83/84 )`. The only uncovered line is 82 of
+  `postgres-appointment-repository.ts`, the unreachable `scheduled` branch.
+- `npm run test:coverage` (unit only, domain + application) → `Statements   : 100% ( 52/52 )` · `Branches     : 100% ( 15/15 )`.

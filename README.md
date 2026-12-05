@@ -23,7 +23,8 @@ The domain is intentionally small. The project is about **correctness you can pr
 |---|---|
 | M0–M2 | Done: Node scaffold, domain, application service, test doubles, repository contract suite (fake). |
 | M3 | Done: shared `db/migrations` (dbmate), PostgreSQL adapter, Testcontainers PostgreSQL 16, contract suite on PostgreSQL. |
-| M4–M8 | Not started. See [roadmap](docs/roadmap.md). |
+| M4 | Done (Node): cross-tenant negative tests, naive + barrier-coordinated concurrency tests, 8 mutation checks recorded. |
+| M5–M8 | Not started. See [roadmap](docs/roadmap.md). |
 
 ## Documentation (reading order)
 

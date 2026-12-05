@@ -145,6 +145,12 @@ To run this through the **real repository code** (not hand-written SQL), the Pos
 accepts a queryable (`Pool` or a checked-out `PoolClient` / `pgx.Tx`). The test checks out two
 clients, opens the transactions itself, and builds one repository per client.
 
+Node (M4): `node/tests/integration/concurrency.test.ts` with helpers in
+`node/tests/integration/support/transactions.ts` (`beginSession`, `waitUntilBlockedOnLock`, `settle`).
+A third variant does the same for **cancel**: A cancels without committing. B's cancel blocks on the row lock.
+After A commits, B re-checks `status = 'scheduled'`, matches nothing and reports `already_cancelled`. This is the
+mechanism behind "exactly one cancellation notice".
+
 ### 6.3 At the HTTP boundary (E2E)
 
 N concurrent `POST /appointments` for the same slot → exactly one `201`, N−1 `409
