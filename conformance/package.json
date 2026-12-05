@@ -1,0 +1,24 @@
+{
+  "name": "backend-testing-lab-conformance",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Language-neutral black-box suite: the behavioral contract asserted over real HTTP against the Node or the Go server.",
+  "type": "module",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "conformance:node": "TARGET=node vitest run",
+    "conformance:go": "TARGET=go vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@testcontainers/postgresql": "12.2.2",
+    "@types/node": "26.6.11",
+    "@types/pg": "8.23.1",
+    "dbmate": "2.38.2",
+    "pg": "8.23.1",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
+  }
+}
